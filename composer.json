@@ -1,0 +1,65 @@
+{
+    "name": "citomni/testing",
+    "description": "Shared development-only testing toolkit for CitOmni. Pragmatic, reusable tools for reliable and reproducible tests without production overhead.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": [
+        "citomni",
+        "citomni-framework",
+        "php",
+        "testing",
+        "testing-tools",
+        "test-infrastructure",
+        "test-automation",
+        "test-runner",
+        "browser-testing",
+        "integration-testing",
+        "regression-testing",
+        "developer-tools",
+        "chromium",
+        "headless-chrome",
+        "low-overhead"
+    ],
+    "homepage": "https://github.com/citomni/testing",
+    "support": {
+        "email": "support@citomni.com",
+        "issues": "https://github.com/citomni/testing/issues",
+        "source": "https://github.com/citomni/testing",
+        "docs": "https://github.com/citomni/testing/blob/main/README.md",
+        "security": "https://github.com/citomni/.github/blob/main/SECURITY.md"
+    },
+    "require": {
+        "php": "^8.5"
+    },
+    "autoload": {
+        "psr-4": {
+            "CitOmni\\Testing\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "CitOmni\\Testing\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "@php tests/run.php"
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true,
+    "extra": {
+        "branch-alias": {
+            "dev-main": "1.0.x-dev"
+        }
+    },
+    "authors": [
+        {
+            "name": "Lars Grove Mortensen",
+            "email": "lars@grove-mortensen.dk",
+            "homepage": "https://www.citomni.com",
+            "role": "Developer"
+        }
+    ]
+}
