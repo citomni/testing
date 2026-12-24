@@ -71,7 +71,9 @@ class HttpServer {
 			$command = self::phpCommand($ini);
 			\array_push($command, '-S', '127.0.0.1:' . $port, '-t', $public, $public . '/index.php');
 
-			$process = \proc_open($command, [0 => ['pipe', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']], $pipes);
+			// One handle for both outputs: On Windows, two handles on the file have a position
+			// each, and the outputs overwrite each other.
+			$process = \proc_open($command, [0 => ['pipe', 'r'], 1 => ['file', $log, 'a'], 2 => ['redirect', 1]], $pipes);
 
 			if (!\is_resource($process)) {
 				throw new \RuntimeException("PHP's built-in web server did not start: proc_open() failed.");

@@ -72,7 +72,7 @@ function inPage(Chromium $browser, \Closure $case): \Closure {
  */
 function startHttps(string $dir): array {
 	$out = $dir . '/out';
-	$process = \proc_open([...HttpServer::phpCommand(), __DIR__ . '/https.php', $dir], [0 => ['pipe', 'r'], 1 => ['file', $out, 'a'], 2 => ['file', $out, 'a']], $pipes);
+	$process = \proc_open([...HttpServer::phpCommand(), __DIR__ . '/https.php', $dir], [0 => ['pipe', 'r'], 1 => ['file', $out, 'a'], 2 => ['redirect', 1]], $pipes);
 	\fclose($pipes[0]);
 	$deadline = \microtime(true) + 15;
 

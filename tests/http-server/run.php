@@ -97,6 +97,14 @@ test('The server runs on the PHP binary and php.ini of the suite, with the INI s
 	check($report['memory'] === '77M', 'memory_limit is ' . $report['memory']);
 });
 
+test('The log holds what the server writes to stdout and stderr, in order', function () use ($server, $appDir): void {
+	$server->request('GET', '/log');
+	$log = (string)\file_get_contents($appDir . '/server.log');
+
+	// The first line of the server is on stderr, so output that starts over from the top overwrites it.
+	check(\preg_match('/Development Server .* started\R.*^A line on stdout\R.*^A line on stderr\R/ms', $log) === 1, 'The log holds: ' . $log);
+});
+
 test('Two servers run side by side, each with its own app', function () use ($server, $appDir): void {
 	$otherDir = writeApp(__DIR__ . '/site.php');
 	$other = HttpServer::start($otherDir);

@@ -227,9 +227,10 @@ function removeDir(string $dir): void {
  * @return array{exit:int,out:string}  Exit code, and what the script wrote to stdout and stderr.
  */
 function runPhp(string $script, array $args, ?array $env = null): array {
-	// A file instead of a pipe, so a script that writes much cannot block on a full pipe.
+	// A file instead of a pipe, so a script that writes much cannot block on a full pipe. One
+	// handle for both outputs, because on Windows two would overwrite each other.
 	$out = tempDir() . '/out';
-	$process = \proc_open([...HttpServer::phpCommand(), $script, ...$args], [0 => ['pipe', 'r'], 1 => ['file', $out, 'a'], 2 => ['file', $out, 'a']], $pipes, null, $env);
+	$process = \proc_open([...HttpServer::phpCommand(), $script, ...$args], [0 => ['pipe', 'r'], 1 => ['file', $out, 'a'], 2 => ['redirect', 1]], $pipes, null, $env);
 	\fclose($pipes[0]);
 	$exit = \proc_close($process);
 

@@ -16,8 +16,8 @@ declare(strict_types=1);
 /*
  * Front controller of the app that the http-server suite serves. Not a suite.
  *
- * Reports the request as JSON. /headers sends a header twice, and /chunked sends a body in
- * three chunks.
+ * Reports the request as JSON. /headers sends a header twice, /chunked sends a body in three
+ * chunks, and /log writes a line to stdout and one to stderr.
  */
 
 $path = \parse_url($_SERVER['REQUEST_URI'], \PHP_URL_PATH);
@@ -26,6 +26,11 @@ if ($path === '/headers') {
 	\header('X-Twice: one');
 	\header('X-Twice: two', false);
 	\http_response_code(202);
+}
+
+if ($path === '/log') {
+	\file_put_contents('php://stdout', "A line on stdout\n");
+	\file_put_contents('php://stderr', "A line on stderr\n");
 }
 
 if ($path === '/chunked') {
