@@ -1,0 +1,4 @@
+{
+    "name": "acme/shop",
+    "description": "Provider package of the test-app suite of citomni/testing. It is never installed."
+}

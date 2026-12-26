@@ -16,6 +16,7 @@ declare(strict_types=1);
 namespace CitOmni\Testing\Tests;
 
 use CitOmni\Testing\HttpServer;
+use CitOmni\Testing\TempDir;
 use CitOmni\Testing\Tests\Support\CheckFailed;
 
 /*
@@ -24,31 +25,15 @@ use CitOmni\Testing\Tests\Support\CheckFailed;
  *
  * Notes:
  * - Shared by the suites and their worker processes.
- * - The tools need nothing but PHP, so no suite loads another package.
- * - The files of a run are in one directory, citomni_testing_<suite>_test_<random> in the
- *   system's temp directory, which is made on first use and removed at shutdown.
+ * - Only TestApp needs other packages, so only its suites start with skipWithout().
+ * - The files of a run are in one directory of TempDir, which is made on first use and removed
+ *   when the suite ends.
  */
 
 
 // -- 1. Autoloader -----------------------------------------------
 
-\spl_autoload_register(static function (string $class): void {
-	// Longest prefix first: CitOmni\Testing\Tests\ is also under CitOmni\Testing\.
-	static $roots = [
-		'CitOmni\\Testing\\Tests\\' => __DIR__ . '/',
-		'CitOmni\\Testing\\'        => __DIR__ . '/../src/',
-	];
-
-	foreach ($roots as $prefix => $dir) {
-		if (\str_starts_with($class, $prefix)) {
-			$file = $dir . \str_replace('\\', '/', \substr($class, \strlen($prefix))) . '.php';
-			if (\is_file($file)) {
-				require $file;
-			}
-			return;
-		}
-	}
-});
+require __DIR__ . '/autoload.php';
 
 
 // -- 2. Case runner ----------------------------------------------
@@ -119,6 +104,37 @@ function done(): never {
 
 
 /**
+ * End the suite as skipped unless every package it loads is in CITOMNI_TEST_VENDOR.
+ *
+ * Behavior:
+ * - Returns when CITOMNI_TEST_VENDOR holds every package as <vendor>/<name>.
+ * - Otherwise reports one SKIP that names the missing packages and says why, prints the
+ *   totals and exits 0.
+ *
+ * @param  string  ...$names  Composer names, such as citomni/kernel.
+ * @return void
+ */
+function skipWithout(string ...$names): void {
+	// getenv() returns false when the variable is unset; the cast makes that ''.
+	$vendor = (string)\getenv('CITOMNI_TEST_VENDOR');
+	$missing = \array_filter($names, static fn(string $name): bool => $vendor === '' || !\is_file($vendor . '/' . $name . '/composer.json'));
+
+	if ($missing === []) {
+		return;
+	}
+
+	$reason = $vendor === ''
+		? "set CITOMNI_TEST_VENDOR to a directory that holds the packages as <vendor>/<name>, such as an app's vendor/."
+		: 'not found in ' . $vendor . '.';
+	// The main script is the suite.
+	$script = \get_included_files()[0];
+
+	skip(\basename(\dirname($script)) . '/' . \basename($script), 'Needs ' . \implode(', ', $missing) . '; ' . $reason);
+	done();
+}
+
+
+/**
  * Fail the current case unless the condition holds.
  *
  * @param  bool  $condition  Condition that must hold.
@@ -170,7 +186,7 @@ function oneLine(string $text): string {
 // -- 3. Files and processes --------------------------------------
 
 /**
- * Create an empty directory in the run directory.
+ * Create an empty directory in the directory of the run.
  *
  * @return string  Absolute path.
  */
@@ -178,43 +194,11 @@ function tempDir(): string {
 	static $run = null;
 	static $count = 0;
 
-	if ($run === null) {
-		$run = \sys_get_temp_dir() . '/citomni_testing_' . \basename(\dirname(\get_included_files()[0])) . '_test_' . \bin2hex(\random_bytes(6));
-		\mkdir($run, 0700);
-		\register_shutdown_function(static function () use ($run): void {
-			removeDir($run);
-		});
-	}
-
+	$run ??= TempDir::create('testing_' . \strtr(\basename(\dirname(\get_included_files()[0])), '-', '_'));
 	$dir = $run . '/' . ++$count;
 	\mkdir($dir);
 
 	return $dir;
-}
-
-
-/**
- * Remove a directory with everything in it, as far as the system lets go of it.
- *
- * A browser may still hold or remove files of its profile for a moment after it has exited. What
- * is left behind must not fail a suite whose cases have passed.
- *
- * @param  string  $dir
- * @return void
- */
-function removeDir(string $dir): void {
-	\set_error_handler(static fn(): bool => true);
-
-	try {
-		foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::CHILD_FIRST) as $entry) {
-			$entry->isDir() && !$entry->isLink() ? \rmdir($entry->getPathname()) : \unlink($entry->getPathname());
-		}
-	} catch (\UnexpectedValueException) {
-		// A folder was gone before the iterator opened it.
-	}
-
-	\rmdir($dir);
-	\restore_error_handler();
 }
 
 

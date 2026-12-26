@@ -35,6 +35,9 @@ class HttpServer {
 	/** @var resource|null Server process; null once stopped. */
 	private $process;
 
+	/** Address of the server, without a slash at the end. */
+	public readonly string $origin;
+
 
 	/**
 	 * Wrap a started server process.
@@ -45,6 +48,7 @@ class HttpServer {
 	 */
 	private function __construct($process, public readonly int $port, private readonly string $log) {
 		$this->process = $process;
+		$this->origin = 'http://127.0.0.1:' . $port;
 	}
 
 

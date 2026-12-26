@@ -31,6 +31,14 @@
     "require": {
         "php": "^8.5"
     },
+    "require-dev": {
+        "citomni/http": "^1.0",
+        "citomni/infrastructure": "^1.0"
+    },
+    "suggest": {
+        "citomni/http": "TestApp makes an app that answers requests with it.",
+        "ext-mysqli": "TestDatabase connects to the test server with it."
+    },
     "autoload": {
         "psr-4": {
             "CitOmni\\Testing\\": "src/"
