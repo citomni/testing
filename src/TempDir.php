@@ -104,14 +104,17 @@ class TempDir {
 	 * Delete a file, a link, or a directory with everything in it.
 	 *
 	 * @param  string  $path
-	 * @return bool  False when anything is left.
+	 * @return bool  False when anything is left, or may be.
 	 */
 	private static function delete(string $path): bool {
 		// What is at the path itself, and not what it leads to.
 		$status = self::quietly(static fn(): array|false => \lstat($path));
 
 		if ($status === false) {
-			return true;
+			// PHP says so also when it may not look, so the names in the directory above decide.
+			$names = self::quietly(static fn(): array|false => \scandir(\dirname($path)));
+
+			return $names !== false && !\in_array(\basename($path), $names, true);
 		}
 
 		// Whatever leads to another directory has another type here. On Windows, a junction and a

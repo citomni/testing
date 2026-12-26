@@ -19,7 +19,8 @@ use CitOmni\Testing\TestDatabase;
 
 /*
  * Worker process of the test-database suite, not a suite of its own: Creates a database with a
- * table, prints its name and ends without dropping it, or with what TestDatabase throws.
+ * table, prints its name and ends without dropping it. When the server refuses it, prints the code
+ * of the server and ends with what TestDatabase throws.
  *
  * Usage:
  *   php tests/test-database/worker.php return|throw
@@ -35,7 +36,14 @@ if (\PHP_SAPI !== 'cli') {
 
 require \dirname(__DIR__) . '/bootstrap.php';
 
-$database = TestDatabase::create('testing_worker');
+try {
+	$database = TestDatabase::create('testing_worker');
+} catch (\RuntimeException $e) {
+	\fwrite(\STDOUT, 'code=' . $e->getPrevious()?->getCode() . "\n");
+
+	throw $e;
+}
+
 $database->import('CREATE TABLE a (id INT)');
 \fwrite(\STDOUT, 'database=' . $database->name . (TestDatabase::connect()->query("SHOW DATABASES LIKE '" . $database->name . "'")->num_rows === 1 ? ' is there' : ' is missing') . "\n");
 

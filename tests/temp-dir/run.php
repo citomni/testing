@@ -64,6 +64,15 @@ test('remove() removes the directory with everything in it, and a second call do
 	\rmdir($directory);
 });
 
+test('remove() waits for nothing when the suite has removed the directory itself', function (): void {
+	$directory = TempDir::create('testing_example');
+	\rmdir($directory);
+	$start = \hrtime(true);
+	TempDir::remove($directory);
+
+	check(\hrtime(true) - $start < 1_000_000_000, 'It took more than a second');
+});
+
 test('remove() refuses a directory that create() did not make', function (): void {
 	$directory = tempDir();
 
@@ -94,6 +103,19 @@ test('A link in the directory goes, also one that leads nowhere, and what it lea
 	check(\is_file($checkout . '/src/file'), 'The file behind the link is gone');
 	check(!\file_exists($directory), 'The directory is still there');
 });
+
+$closed = 'remove() waits for a directory that it may not look for, and does not take it for removed';
+
+// The owner of what root makes is 0, and Windows reports 0 for everything.
+if (\fileowner(tempDir()) === 0) {
+	skip($closed, 'needs POSIX file modes and a user other than root');
+} else {
+	test($closed, function (): void {
+		$worker = runPhp(__DIR__ . '/worker.php', ['closed'], ['TMPDIR' => tempDir()] + \getenv());
+
+		check($worker['exit'] === 0 && \trim($worker['out']) === 'directory is gone', 'The worker says: ' . $worker['out']);
+	});
+}
 
 test('A directory that is left behind is removed when the suite ends, after all other shutdown functions, also through an uncaught exception', function (): void {
 	foreach (['return' => 0, 'throw' => 255] as $end => $exit) {

@@ -171,9 +171,9 @@ test('A failed check fails the run, and the suites after it run', function (): v
 });
 
 test('Skipped checks do not fail a run in which another check has passed', function (): void {
-	same([0, ['== a/run.php', 'SKIP a: Reason', '0 passed, 0 failed, 1 skipped', '== b/run.php', 'PASS b', 'SKIP c: Reason', '1 passed, 0 failed, 1 skipped', '== total (2 suites)', '1 passed, 0 failed, 2 skipped']], run(repository([
+	same([0, ['== a/run.php', 'SKIP a: Reason', '0 passed, 0 failed, 1 skipped', '== b/run.php', 'PASS b', 'SKIP c::d:  Reason', '1 passed, 0 failed, 1 skipped', '== total (2 suites)', '1 passed, 0 failed, 2 skipped']], run(repository([
 		'a/run.php' => says("SKIP a: Reason\n0 passed, 0 failed, 1 skipped"),
-		'b/run.php' => says("PASS b\nSKIP c: Reason\n1 passed, 0 failed, 1 skipped"),
+		'b/run.php' => says("PASS b\nSKIP c::d:  Reason\n1 passed, 0 failed, 1 skipped"),
 	])));
 });
 
@@ -195,9 +195,11 @@ foreach ([
 	'A suite that has no failed check, and still an exit code' => [says("PASS a\n1 passed, 0 failed", 3), 'FAIL a/run.php - exit code 3, although no check failed', '2 passed, 1 failed, 0 skipped'],
 	'A suite that runs no check' => [says('0 passed, 0 failed'), 'FAIL a/run.php - ran no check', '1 passed, 1 failed, 0 skipped'],
 	'A suite that prints totals twice' => [says("1 passed, 1 failed\nPASS a\n1 passed, 0 failed"), 'FAIL a/run.php - printed its totals 2 times', '2 passed, 1 failed, 0 skipped'],
-	'A suite that counts a skip without a line for it' => [says("SKIP a: Reason\n0 passed, 0 failed, 2 skipped"), 'FAIL a/run.php - counts 2 skipped, but 1 SKIP lines say why', '1 passed, 1 failed, 2 skipped'],
-	'A suite that skips a check without a reason' => [says("PASS a\nSKIP b\n1 passed, 0 failed, 1 skipped"), 'FAIL a/run.php - counts 1 skipped, but 0 SKIP lines say why', '2 passed, 1 failed, 1 skipped'],
-	'A suite that skips a check and does not count it' => [says("PASS a\nSKIP b: Reason\n1 passed, 0 failed"), 'FAIL a/run.php - counts 0 skipped, but 1 SKIP lines say why', '2 passed, 1 failed, 0 skipped'],
+	'A suite that counts a skip without a line for it' => [says("SKIP a: Reason\n0 passed, 0 failed, 2 skipped"), 'FAIL a/run.php - the totals say 2 skipped, the SKIP lines 1', '1 passed, 1 failed, 2 skipped'],
+	'A suite that skips a check without a reason' => [says("PASS a\nSKIP b\n1 passed, 0 failed, 1 skipped"), 'FAIL a/run.php - has a SKIP line without a name or without a reason', '2 passed, 1 failed, 1 skipped'],
+	'A suite that skips a check without a name' => [says("PASS a\nSKIP : Reason\n1 passed, 0 failed, 1 skipped"), 'FAIL a/run.php - has a SKIP line without a name or without a reason', '2 passed, 1 failed, 1 skipped'],
+	'A suite that skips a check and does not count it' => [says("PASS a\nSKIP b: Reason\n1 passed, 0 failed"), 'FAIL a/run.php - the totals say 0 skipped, the SKIP lines 1', '2 passed, 1 failed, 0 skipped'],
+	'A suite that skips a check without a reason and does not count it' => [says("PASS a\nSKIP b\n1 passed, 0 failed"), 'FAIL a/run.php - the totals say 0 skipped, the SKIP lines 1', '2 passed, 1 failed, 0 skipped'],
 ] as $what => [$code, $message, $totals]) {
 	test($what . ' counts as one failure', function () use ($code, $message, $totals): void {
 		[$exit, $lines] = run(repository(['a/run.php' => $code, 'b/run.php' => says("PASS b\n1 passed, 0 failed")]));
@@ -217,20 +219,20 @@ test('A run without suites fails', function (): void {
 	same([1, ['FAIL This run - found no suites in tests/*/run.php or tests/*/database.php', '== total (0 suites)', '0 passed, 1 failed, 0 skipped']], run(repository([])));
 });
 
-test('What cannot be read fails the run: a link that leads nowhere among the suites or the packages', function (): void {
+test('What cannot be read fails the run: a link that leads nowhere among the suites or the packages, or to the suites of one', function (): void {
 	$suite = says("PASS a\n1 passed, 0 failed");
-	$root = app(['home/run.php' => $suite], ['citomni/one' => ['a/run.php' => $suite]]);
+	$root = app(['home/run.php' => $suite], ['citomni/one' => ['a/run.php' => $suite], 'citomni/two' => []]);
 
-	foreach (['tests/gone', 'vendor/citomni/gone'] as $link) {
+	foreach (['tests/gone', 'vendor/citomni/gone', 'vendor/citomni/two/tests'] as $link) {
 		$target = tempDir();
 		linkTo($target, $root . '/' . $link);
 		\rmdir($target);
 	}
 
-	same([1, ['FAIL tests/gone - cannot be read', 'FAIL citomni/gone - cannot be read', '== home/run.php', 'PASS a', '1 passed, 0 failed', '== citomni/one a/run.php', 'PASS a', '1 passed, 0 failed', '== total (2 suites)', '2 passed, 2 failed, 0 skipped']], run($root));
+	same([1, ['FAIL tests/gone - cannot be read', 'FAIL citomni/gone - cannot be read', 'FAIL citomni/two tests - cannot be read', '== home/run.php', 'PASS a', '1 passed, 0 failed', '== citomni/one a/run.php', 'PASS a', '1 passed, 0 failed', '== total (2 suites)', '2 passed, 3 failed, 0 skipped']], run($root));
 });
 
-$unreadable = 'A directory that the user may not read fails the run: one suite, or all of a package';
+$unreadable = 'A directory that the user may not read fails the run: one suite, all of a package, or the package itself';
 
 // The owner of what root makes is 0, and Windows reports 0 for everything.
 if (\fileowner(tempDir()) === 0) {
@@ -238,8 +240,8 @@ if (\fileowner(tempDir()) === 0) {
 } else {
 	test($unreadable, function (): void {
 		$suite = says("PASS a\n1 passed, 0 failed");
-		$root = app(['home/run.php' => $suite, 'secret/run.php' => $suite], ['citomni/one' => ['a/run.php' => $suite]]);
-		$closed = [$root . '/tests/secret', $root . '/vendor/citomni/one/tests'];
+		$root = app(['home/run.php' => $suite, 'secret/run.php' => $suite], ['citomni/one' => ['a/run.php' => $suite], 'citomni/two' => ['a/run.php' => $suite]]);
+		$closed = [$root . '/tests/secret', $root . '/vendor/citomni/one/tests', $root . '/vendor/citomni/two'];
 
 		try {
 			foreach ($closed as $directory) {
@@ -254,7 +256,7 @@ if (\fileowner(tempDir()) === 0) {
 			}
 		}
 
-		same([1, ['FAIL tests/secret - cannot be read', 'FAIL citomni/one tests - cannot be read', '== home/run.php', 'PASS a', '1 passed, 0 failed', '== total (1 suite)', '1 passed, 2 failed, 0 skipped']], $run);
+		same([1, ['FAIL tests/secret - cannot be read', 'FAIL citomni/one tests - cannot be read', 'FAIL citomni/two tests - cannot be read', '== home/run.php', 'PASS a', '1 passed, 0 failed', '== total (1 suite)', '1 passed, 3 failed, 0 skipped']], $run);
 	});
 }
 
@@ -301,6 +303,25 @@ foreach ([
 		same([1, ['FAIL ' . $message, '== home/run.php', 'PASS a', '1 passed, 0 failed', ...($runs ? ['== acme/shop a/run.php', 'PASS a', '1 passed, 0 failed'] : []), $runs ? '== total (2 suites)' : '== total (1 suite)', ($runs ? 2 : 1) . ' passed, 1 failed, 0 skipped']], run($root));
 	});
 }
+
+test('A tests/vendors.php that is no file fails the run, and the suites of the app run', function (): void {
+	$suite = says("PASS a\n1 passed, 0 failed");
+	$root = app(['home/run.php' => $suite], ['citomni/one' => ['a/run.php' => $suite]]);
+	\mkdir($root . '/tests/vendors.php');
+
+	same([1, ['FAIL tests/vendors.php - cannot be read', '== home/run.php', 'PASS a', '1 passed, 0 failed', '== total (1 suite)', '1 passed, 1 failed, 0 skipped']], run($root));
+});
+
+test('A tests/vendors.php that ends the process fails the run', function (): void {
+	$root = app(['home/run.php' => says("PASS a\n1 passed, 0 failed")], []);
+	put($root, 'tests/vendors.php', '<?php exit(0);');
+
+	same([1, ['FAIL tests/vendors.php - ends the process', '== total (0 suites)', '0 passed, 1 failed, 0 skipped']], run($root));
+});
+
+test('An app without packages fails the run, and its own suites run', function (): void {
+	same([1, ['FAIL citomni - has no package in vendor/', '== home/run.php', 'PASS a', '1 passed, 0 failed', '== total (1 suite)', '1 passed, 1 failed, 0 skipped']], run(app(['home/run.php' => says("PASS a\n1 passed, 0 failed")], [])));
+});
 
 test('An app in a directory whose name is a pattern runs its own suites, and not those of the directory beside it', function (): void {
 	$parent = tempDir();

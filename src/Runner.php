@@ -73,8 +73,8 @@ class Runner {
 	 * - Passes the output of each suite on under a heading with its path below tests/.
 	 * - Ends stdout with a line with the number of checks that passed, failed and were skipped.
 	 * - Fails when a check failed, when a suite ended without totals, against them or with two, when
-	 *   a skipped check has no SKIP line with a reason, when a suite cannot be read, and when no
-	 *   check ran.
+	 *   the number of its SKIP lines is not that of its skipped checks or one has no name or no
+	 *   reason, when a suite cannot be read, and when no check ran.
 	 *
 	 * @param  string  $root  Root of the package.
 	 * @return int  Exit code of the run: 0 when nothing failed, 1 otherwise.
@@ -95,9 +95,9 @@ class Runner {
 	 * - Without arguments, takes the packages of the vendors that tests/vendors.php returns, or
 	 *   those of citomni when the app has no such file, and lists the packages that have no
 	 *   suites.
-	 * - Fails when tests/vendors.php throws or returns anything but a list of names, when a listed
-	 *   vendor has no package in vendor/, when a package there cannot be read, and when a package
-	 *   that an argument names is not installed or has no suites.
+	 * - Fails when tests/vendors.php cannot be read, throws, ends the process or returns anything but
+	 *   a list of names, when a listed vendor has no package in vendor/, when a package there cannot
+	 *   be read, and when a package that an argument names is not installed or has no suites.
 	 *
 	 * Notes:
 	 * - Sets CITOMNI_TEST_VENDOR to the app's vendor/ for every suite, also over an inherited
@@ -140,32 +140,15 @@ class Runner {
 	 * Return the packages in vendor/ of an app whose vendor the app lists.
 	 *
 	 * Behavior:
-	 * - A list that cannot be used, and a listed vendor without a package, count as a failure each.
+	 * - A listed vendor without a package counts as a failure.
 	 *
 	 * @param  string  $root  Root of the app.
 	 * @return list<string>  Composer names, in alphabetical order.
 	 */
 	private function packages(string $root): array {
-		$file = $root . '/tests/vendors.php';
-
-		try {
-			// The closure keeps the variables of the app's file out of this method.
-			$vendors = \is_file($file) ? (static fn(): mixed => require $file)() : self::DEFAULT_VENDORS;
-		} catch (\Throwable $e) {
-			$this->fail('tests/vendors.php', $e::class . ': ' . $e->getMessage() . ' at ' . \basename($e->getFile()) . ':' . $e->getLine());
-
-			return [];
-		}
-
-		if (!\is_array($vendors) || !\array_is_list($vendors) || \array_any($vendors, static fn(mixed $name): bool => !\is_string($name) || \preg_match(self::VENDOR, $name) !== 1)) {
-			$this->fail('tests/vendors.php', 'must return a list of Composer vendor names');
-
-			return [];
-		}
-
 		$packages = [];
 
-		foreach (\array_unique($vendors) as $vendor) {
+		foreach (\array_unique($this->vendors($root)) as $vendor) {
 			$failed = $this->failed;
 			$found = \array_map(static fn(string $name): string => $vendor . '/' . $name, $this->directories($root . '/vendor/' . $vendor, $vendor));
 
@@ -179,6 +162,61 @@ class Runner {
 		\sort($packages);
 
 		return $packages;
+	}
+
+
+	/**
+	 * Return the vendors that an app lists, or DEFAULT_VENDORS when it has no list.
+	 *
+	 * Behavior:
+	 * - A list that cannot be read or used counts as a failure, and has no vendors.
+	 * - A list that ends the process ends this run as well, as a failure and with totals.
+	 *
+	 * @param  string  $root  Root of the app.
+	 * @return list<string>
+	 */
+	private function vendors(string $root): array {
+		$file = $root . '/tests/vendors.php';
+
+		if (!\is_file($file)) {
+			if (self::isAbsent($file)) {
+				return self::DEFAULT_VENDORS;
+			}
+
+			$this->fail('tests/vendors.php', 'cannot be read');
+
+			return [];
+		}
+
+		$ended = true;
+		// An exit() in the file would end the run with exit code 0 and without a word. It runs no
+		// finally block, but the shutdown functions.
+		\register_shutdown_function(function () use (&$ended): void {
+			if ($ended) {
+				$this->fail('tests/vendors.php', 'ends the process');
+
+				exit($this->run([]));
+			}
+		});
+
+		try {
+			// The closure keeps the variables of the app's file out of this method.
+			$vendors = (static fn(): mixed => require $file)();
+		} catch (\Throwable $e) {
+			$this->fail('tests/vendors.php', $e::class . ': ' . $e->getMessage() . ' at ' . \basename($e->getFile()) . ':' . $e->getLine());
+
+			return [];
+		} finally {
+			$ended = false;
+		}
+
+		if (!\is_array($vendors) || !\array_is_list($vendors) || \array_any($vendors, static fn(mixed $name): bool => !\is_string($name) || \preg_match(self::VENDOR, $name) !== 1)) {
+			$this->fail('tests/vendors.php', 'must return a list of Composer vendor names');
+
+			return [];
+		}
+
+		return $vendors;
 	}
 
 
@@ -238,7 +276,8 @@ class Runner {
 	 * Return the names in a directory, in alphabetical order.
 	 *
 	 * Behavior:
-	 * - A directory that cannot be read counts as a failure. One that does not exist is empty.
+	 * - A directory that cannot be read counts as a failure, and so does one that may be there. One
+	 *   that does not exist is empty, and so is a file.
 	 *
 	 * @param  string  $path
 	 * @param  string  $name  What a report calls the directory.
@@ -246,6 +285,10 @@ class Runner {
 	 */
 	private function entries(string $path, string $name): array {
 		if (!\is_dir($path)) {
+			if (!\is_file($path) && !self::isAbsent($path)) {
+				$this->fail($name, 'cannot be read');
+			}
+
 			return [];
 		}
 
@@ -259,6 +302,28 @@ class Runner {
 		}
 
 		return \array_values(\array_diff($entries, ['.', '..']));
+	}
+
+
+	/**
+	 * Tell whether nothing is at a path, not even a link that leads nowhere.
+	 *
+	 * PHP says that a file does not exist also when it may not look, so the names in the directory
+	 * above decide.
+	 *
+	 * @param  string  $path
+	 * @return bool  False also when those names cannot be read.
+	 */
+	private static function isAbsent(string $path): bool {
+		$parent = \dirname($path);
+
+		if (!\is_dir($parent)) {
+			return $parent !== $path && self::isAbsent($parent);
+		}
+
+		$names = @\scandir($parent);
+
+		return $names !== false && !\in_array(\basename($path), $names, true);
 	}
 
 
@@ -325,7 +390,8 @@ class Runner {
 		\fclose($pipes[0]);
 		$totals = [];
 		$summaries = 0;
-		$reasons = 0;
+		$skips = 0;
+		$unexplained = 0;
 
 		while (($line = \fgets($pipes[1])) !== false) {
 			\fwrite(\STDOUT, $line);
@@ -333,7 +399,11 @@ class Runner {
 			// Each line that is not empty replaces the totals, so those of the last one stay.
 			if (\trim($line) !== '') {
 				$summaries += \preg_match('/^(\d+) passed, (\d+) failed(?:, (\d+) skipped)?$/D', \rtrim($line, "\r\n"), $totals);
-				$reasons += \preg_match('/^SKIP \S.*: \S/', $line);
+
+				if (\preg_match('/^SKIP\s/', $line) === 1) {
+					++$skips;
+					$unexplained += \preg_match('/^SKIP\h+\S.*:\h+\S/', $line) === 1 ? 0 : 1;
+				}
 			}
 		}
 
@@ -357,8 +427,10 @@ class Runner {
 			$this->fail($heading, 'ran no check');
 		} elseif ($summaries > 1) {
 			$this->fail($heading, "printed its totals {$summaries} times");
-		} elseif ($reasons !== $skipped) {
-			$this->fail($heading, "counts {$skipped} skipped, but {$reasons} SKIP lines say why");
+		} elseif ($skips !== $skipped) {
+			$this->fail($heading, "the totals say {$skipped} skipped, the SKIP lines {$skips}");
+		} elseif ($unexplained > 0) {
+			$this->fail($heading, 'has a SKIP line without a name or without a reason');
 		}
 	}
 

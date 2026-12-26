@@ -96,7 +96,17 @@ test('connect() opens a second connection, and says which database is missing', 
 	$other = TestDatabase::connect($database->name);
 
 	check($other !== $database->connection && $other->query('SELECT id FROM a')->fetch_row()[0] == 7, 'The second connection reads nothing');
-	throws("Unknown database 'citomni_test_missing'", fn() => TestDatabase::connect('citomni_test_missing'));
+
+	try {
+		TestDatabase::connect('citomni_test_missing');
+	} catch (\RuntimeException $e) {
+		// 1049 is an unknown database. The server says so in the language it is set to.
+		check($e->getPrevious()?->getCode() === 1049 && \str_contains($e->getMessage(), 'citomni_test_missing'), 'Wrong failure: ' . $e->getMessage());
+
+		return;
+	}
+
+	check(false, 'Nothing was thrown');
 });
 
 test('drop() drops the database and no other, and a second call does nothing', function (): void {
@@ -124,8 +134,9 @@ test('A server that refuses the user is named with the user, and the password is
 	$password = 'wrong-' . \bin2hex(\random_bytes(6));
 	$worker = runPhp(__DIR__ . '/worker.php', ['return'], ['CITOMNI_TEST_PASSWORD' => $password] + \getenv());
 
-	// And not a server that does not answer.
-	check($worker['exit'] !== 0 && \str_contains($worker['out'], "Cannot connect to the test server as citomni_test@127.0.0.1:3306: Access denied for user 'citomni_test'@"), 'Wrong message: ' . $worker['out']);
+	// 1045 is a refused user, and not a server that does not answer. The server says so in the language it is set to.
+	check($worker['exit'] !== 0 && \preg_match('/^code=1045$/m', $worker['out']) === 1, 'Wrong failure: ' . $worker['out']);
+	check(\str_contains($worker['out'], 'Cannot connect to the test server as citomni_test@127.0.0.1:3306: '), 'Wrong message: ' . $worker['out']);
 	check(!\str_contains($worker['out'], $password), 'The output holds the password');
 });
 

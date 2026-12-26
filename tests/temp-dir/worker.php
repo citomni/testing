@@ -21,10 +21,11 @@ use CitOmni\Testing\TempDir;
 /*
  * Worker process of the temp-dir suite, not a suite of its own: Makes a directory, serves an app
  * from it, and ends without stopping the server or removing the directory. Its last shutdown
- * function prints the path and whether the directory was still there.
+ * function prints the path and whether the directory was still there. With closed, it removes the
+ * directory while TMPDIR is closed to it for a moment, and prints whether the directory is gone.
  *
  * Usage:
- *   php tests/temp-dir/worker.php return|throw
+ *   php tests/temp-dir/worker.php return|throw|closed
  */
 
 if (\PHP_SAPI !== 'cli') {
@@ -38,6 +39,19 @@ if (\PHP_SAPI !== 'cli') {
 require \dirname(__DIR__) . '/bootstrap.php';
 
 $directory = TempDir::create('testing_worker');
+
+if ($argv[1] === 'closed') {
+	$parent = \dirname($directory);
+	\chmod($parent, 0);
+	$opener = \proc_open([...HttpServer::phpCommand(), '-r', 'usleep(300_000); chmod($argv[1], 0700);', $parent], [], $pipes);
+	TempDir::remove($directory);
+	\proc_close($opener);
+	\clearstatcache(true);
+	\fwrite(\STDOUT, 'directory is ' . (\is_dir($directory) ? 'still there' : 'gone') . "\n");
+
+	exit(0);
+}
+
 \mkdir($directory . '/public');
 \file_put_contents($directory . '/public/index.php', '<?php echo "Served";');
 // Holds server.log in the directory open until it stops.

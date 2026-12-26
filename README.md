@@ -67,7 +67,7 @@ An app gets the file from citomni/kernel, which calls `Runner::app()`: the suite
 
 - `tests/<suite>/run.php` of every suite runs before `tests/<suite>/database.php` of every suite, each group in alphabetical order.
 - The last line has the totals, also when they are zero: `193 passed, 0 failed, 2 skipped`. The exit code is 0 when nothing failed and 1 otherwise.
-- These count as a failure besides a failed check: a suite that ends without totals, prints them twice, ends with an exit code although no check failed, or runs no check; skips that do not match the `SKIP <name>: <reason>` lines; a suite or a package that cannot be read; a vendor in the app's `tests/vendors.php` without a package in `vendor/`; and a run in which no check ran, such as one in which every suite was skipped. Skips alone do not fail a run in which another check has passed.
+- These count as a failure besides a failed check: a suite that ends without totals, prints them twice, ends with an exit code although no check failed, or runs no check; a number of skipped checks that is not that of the `SKIP <name>: <reason>` lines, and such a line without the name or the reason; a suite or a package that cannot be read; a `tests/vendors.php` of the app that cannot be read or used, and a vendor in it without a package in `vendor/`; and a run in which no check ran, such as one in which every suite was skipped. Skips alone do not fail a run in which another check has passed.
 
 A suite that hangs is not stopped. It is the one below the last heading; end the run with Ctrl+C.
 
