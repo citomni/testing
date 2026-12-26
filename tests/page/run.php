@@ -217,18 +217,26 @@ test('attach() chooses files in place of those that a field has', $inPage(functi
 
 // -- 3. Going somewhere ------------------------------------------
 
-test('A click leads to a page, travel() goes back and forward, and says whether the browser had kept the page', $inPage(function (Page $page): void {
+test('arrive() waits for the page that a click leads to', $inPage(function (Page $page): void {
 	$page->goto('/items');
-	$page->js('window.kept = true;');
 	$page->click('#link');
 	$page->arrive();
 	same('/other?a=1', $page->address(), 'After the click');
-	same([true, '/items', true], [$page->travel(-1), $page->address(), $page->js('return window.kept ?? false;')], 'Back to a page that was kept');
-	same([true, '/other?a=1'], [$page->travel(1), $page->address()], 'Forward');
+}));
 
-	$page->goto('/unload');
+test('travel() goes back and forward to pages that the browser has kept, and says so', $inPage(function (Page $page): void {
 	$page->goto('/items');
-	same([false, '/unload'], [$page->travel(-1), $page->address()], 'Back to a page that was not');
+	$page->js('window.kept = true;');
+	$page->goto('/other?a=1');
+	same([true, '/items', true], [$page->travel(-1), $page->address(), $page->js('return window.kept ?? false;')], 'Back');
+	same([true, '/other?a=1'], [$page->travel(1), $page->address()], 'Forward');
+}));
+
+test('travel() goes back and forward to pages that the browser loads again, and says so', $inPage(function (Page $page): void {
+	$page->goto('/unload');
+	$page->goto('/unload?2');
+	same([false, '/unload'], [$page->travel(-1), $page->address()], 'Back');
+	same([false, '/unload?2'], [$page->travel(1), $page->address()], 'Forward');
 }));
 
 test('reload() loads the page again', $inPage(function (Page $page): void {

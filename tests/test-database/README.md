@@ -35,6 +35,6 @@ The suite creates and drops databases whose names start with `citomni_test_testi
 | connect() opens a second connection, and says which database is missing | Two sessions on one database, the message |
 | drop() drops the database and no other, and a second call does nothing | Two databases at once |
 | A database that is left behind is dropped when the suite ends, also through an uncaught exception | The shutdown function, in a process of its own |
-| A server that refuses the user is named with the user, and the password is not | The message, with a wrong password in a process of its own |
+| A server that refuses the user is named with the user, and the password is not | The message of a server that answers, with a wrong password in a process of its own |
 
 `php tests/run.php` runs every suite of the package.

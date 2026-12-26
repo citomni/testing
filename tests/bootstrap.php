@@ -203,6 +203,26 @@ function tempDir(): string {
 
 
 /**
+ * Make a link to a directory in the way that needs no rights on the operating system.
+ *
+ * @param  string  $target
+ * @param  string  $link
+ * @return void
+ */
+function linkTo(string $target, string $link): void {
+	if (\PHP_OS_FAMILY !== 'Windows') {
+		\symlink($target, $link);
+
+		return;
+	}
+
+	// A junction. PHP makes none itself.
+	\exec('mklink /J ' . \escapeshellarg(\strtr($link, '/', '\\')) . ' ' . \escapeshellarg(\strtr($target, '/', '\\')));
+	\clearstatcache(true);
+}
+
+
+/**
  * Run a PHP script to its end, on the PHP binary and php.ini of the suite.
  *
  * @param  string  $script  Absolute path.

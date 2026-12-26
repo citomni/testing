@@ -29,7 +29,7 @@ class TempDir {
 	/** Nanoseconds in which a process that has just ended lets go of its files. */
 	private const int PATIENCE = 5_000_000_000;
 
-	/** @var array<string,true> Directories of this process, by path. */
+	/** @var array<string,bool> Path of each directory of this process => whether it is still to be removed. */
 	private static array $made = [];
 
 
@@ -65,6 +65,7 @@ class TempDir {
 	 * Behavior:
 	 * - Tries for up to 5 seconds. What is left then stays, and a line on stderr names the
 	 *   directory: What cannot be removed says nothing about the code under test.
+	 * - Once the directory is gone, leaves alone what someone else puts at its path.
 	 *
 	 * @param  string  $path  Path from create().
 	 * @return void
@@ -73,6 +74,10 @@ class TempDir {
 	public static function remove(string $path): void {
 		if (!isset(self::$made[$path])) {
 			throw new \LogicException('Not a directory of TempDir: ' . $path);
+		}
+
+		if (!self::$made[$path]) {
+			return;
 		}
 
 		$deadline = \hrtime(true) + self::PATIENCE;
@@ -90,6 +95,8 @@ class TempDir {
 			\usleep(100_000);
 			\clearstatcache(true);
 		}
+
+		self::$made[$path] = false;
 	}
 
 
@@ -100,35 +107,27 @@ class TempDir {
 	 * @return bool  False when anything is left.
 	 */
 	private static function delete(string $path): bool {
-		if (\is_dir($path) && !self::isLink($path)) {
-			foreach (self::quietly(static fn(): array|false => \scandir($path)) ?: [] as $name) {
-				if ($name !== '.' && $name !== '..') {
-					self::delete($path . '/' . $name);
-				}
-			}
+		// What is at the path itself, and not what it leads to.
+		$status = self::quietly(static fn(): array|false => \lstat($path));
 
-			return self::quietly(static fn(): bool => \rmdir($path));
+		if ($status === false) {
+			return true;
 		}
 
-		// Nothing there is what the caller wants. On Windows, rmdir() removes a link to a directory.
-		return (!\file_exists($path) && !\is_link($path)) || self::quietly(static fn(): bool => \unlink($path) || \rmdir($path));
-	}
+		// Whatever leads to another directory has another type here. On Windows, a junction and a
+		// mounted volume have none, and is_link() does not know them.
+		if (($status['mode'] & 0o170000) !== 0o040000) {
+			// On Windows, rmdir() removes what leads to a directory.
+			return self::quietly(static fn(): bool => \unlink($path) || \rmdir($path));
+		}
 
+		foreach (self::quietly(static fn(): array|false => \scandir($path)) ?: [] as $name) {
+			if ($name !== '.' && $name !== '..') {
+				self::delete($path . '/' . $name);
+			}
+		}
 
-	/**
-	 * Tell whether a directory is a link to another one.
-	 *
-	 * A junction of Windows counts too. is_link() does not know it, so a removal that relied on that
-	 * would empty the directory that the junction leads to.
-	 *
-	 * @param  string  $path
-	 * @return bool
-	 */
-	private static function isLink(string $path): bool {
-		// Not dirname() and basename(), which read a name by the locale.
-		$slash = (int)\strrpos($path, '/');
-
-		return \realpath($path) !== \realpath(\substr($path, 0, $slash)) . \DIRECTORY_SEPARATOR . \substr($path, $slash + 1);
+		return self::quietly(static fn(): bool => \rmdir($path));
 	}
 
 

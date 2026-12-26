@@ -120,6 +120,20 @@ function run(string $root, array $arguments = [], ?array $env = null): array {
 
 
 /**
+ * Run the suites of a repository, and return the exit code and the headings.
+ *
+ * @param  string  $root
+ * @param  list<string>  $arguments
+ * @return array{0:int,1:list<string>}
+ */
+function headings(string $root, array $arguments = []): array {
+	[$exit, $lines] = run($root, $arguments);
+
+	return [$exit, \array_values(\preg_grep('/^==/', $lines))];
+}
+
+
+/**
  * Fail the current case unless a run ended as expected.
  *
  * @param  array{0:int,1:list<string>}  $expected
@@ -180,7 +194,10 @@ foreach ([
 	'A suite that ends in an uncaught exception' => ['ini_set("display_errors", "0"); echo "PASS a\n"; throw new Exception("Reason");', 'FAIL a/run.php - ended without totals, with exit code 255', '1 passed, 1 failed, 0 skipped'],
 	'A suite that has no failed check, and still an exit code' => [says("PASS a\n1 passed, 0 failed", 3), 'FAIL a/run.php - exit code 3, although no check failed', '2 passed, 1 failed, 0 skipped'],
 	'A suite that runs no check' => [says('0 passed, 0 failed'), 'FAIL a/run.php - ran no check', '1 passed, 1 failed, 0 skipped'],
-	'A suite that counts a skip and gives no reason' => [says("PASS a\n1 passed, 0 failed, 1 skipped"), 'FAIL a/run.php - skipped a check without a SKIP line that says why', '2 passed, 1 failed, 1 skipped'],
+	'A suite that prints totals twice' => [says("1 passed, 1 failed\nPASS a\n1 passed, 0 failed"), 'FAIL a/run.php - printed its totals 2 times', '2 passed, 1 failed, 0 skipped'],
+	'A suite that counts a skip without a line for it' => [says("SKIP a: Reason\n0 passed, 0 failed, 2 skipped"), 'FAIL a/run.php - counts 2 skipped, but 1 SKIP lines say why', '1 passed, 1 failed, 2 skipped'],
+	'A suite that skips a check without a reason' => [says("PASS a\nSKIP b\n1 passed, 0 failed, 1 skipped"), 'FAIL a/run.php - counts 1 skipped, but 0 SKIP lines say why', '2 passed, 1 failed, 1 skipped'],
+	'A suite that skips a check and does not count it' => [says("PASS a\nSKIP b: Reason\n1 passed, 0 failed"), 'FAIL a/run.php - counts 0 skipped, but 1 SKIP lines say why', '2 passed, 1 failed, 0 skipped'],
 ] as $what => [$code, $message, $totals]) {
 	test($what . ' counts as one failure', function () use ($code, $message, $totals): void {
 		[$exit, $lines] = run(repository(['a/run.php' => $code, 'b/run.php' => says("PASS b\n1 passed, 0 failed")]));
@@ -199,6 +216,47 @@ test('A run in which every suite is skipped fails, because no check ran', functi
 test('A run without suites fails', function (): void {
 	same([1, ['FAIL This run - found no suites in tests/*/run.php or tests/*/database.php', '== total (0 suites)', '0 passed, 1 failed, 0 skipped']], run(repository([])));
 });
+
+test('What cannot be read fails the run: a link that leads nowhere among the suites or the packages', function (): void {
+	$suite = says("PASS a\n1 passed, 0 failed");
+	$root = app(['home/run.php' => $suite], ['citomni/one' => ['a/run.php' => $suite]]);
+
+	foreach (['tests/gone', 'vendor/citomni/gone'] as $link) {
+		$target = tempDir();
+		linkTo($target, $root . '/' . $link);
+		\rmdir($target);
+	}
+
+	same([1, ['FAIL tests/gone - cannot be read', 'FAIL citomni/gone - cannot be read', '== home/run.php', 'PASS a', '1 passed, 0 failed', '== citomni/one a/run.php', 'PASS a', '1 passed, 0 failed', '== total (2 suites)', '2 passed, 2 failed, 0 skipped']], run($root));
+});
+
+$unreadable = 'A directory that the user may not read fails the run: one suite, or all of a package';
+
+// The owner of what root makes is 0, and Windows reports 0 for everything.
+if (\fileowner(tempDir()) === 0) {
+	skip($unreadable, 'needs POSIX file modes and a user other than root');
+} else {
+	test($unreadable, function (): void {
+		$suite = says("PASS a\n1 passed, 0 failed");
+		$root = app(['home/run.php' => $suite, 'secret/run.php' => $suite], ['citomni/one' => ['a/run.php' => $suite]]);
+		$closed = [$root . '/tests/secret', $root . '/vendor/citomni/one/tests'];
+
+		try {
+			foreach ($closed as $directory) {
+				\chmod($directory, 0);
+			}
+
+			$run = run($root);
+		} finally {
+			// The directory of the run could not be removed otherwise.
+			foreach ($closed as $directory) {
+				\chmod($directory, 0700);
+			}
+		}
+
+		same([1, ['FAIL tests/secret - cannot be read', 'FAIL citomni/one tests - cannot be read', '== home/run.php', 'PASS a', '1 passed, 0 failed', '== total (1 suite)', '1 passed, 2 failed, 0 skipped']], $run);
+	});
+}
 
 
 // -- 3. Suites of an app and its packages ------------------------
@@ -223,25 +281,43 @@ test('A package whose suites are all skipped does not fail the run of the app', 
 test('tests/vendors.php says which vendors an app runs the suites of', function (): void {
 	$suite = ['a/run.php' => says("PASS a\n1 passed, 0 failed")];
 	$root = app(['home/run.php' => $suite['a/run.php'], 'vendors.php' => "return ['acme'];"], ['citomni/one' => $suite, 'acme/shop' => $suite]);
-	$headings = static fn(array $run): array => \array_values(\preg_grep('/^==/', $run[1]));
 
-	same([0, ['== home/run.php', '== acme/shop a/run.php', '== total (2 suites)']], [0, $headings(run($root))]);
+	same([0, ['== home/run.php', '== acme/shop a/run.php', '== total (2 suites)']], headings($root));
+});
 
-	foreach (["return 'acme';", "return ['a' => 'acme'];", "return ['acme', ''];"] as $code) {
+foreach ([
+	"return 'acme';" => ['tests/vendors.php - must return a list of Composer vendor names', false],
+	"return ['a' => 'acme'];" => ['tests/vendors.php - must return a list of Composer vendor names', false],
+	"return ['acme '];" => ['tests/vendors.php - must return a list of Composer vendor names', false],
+	"return ['acme/shop'];" => ['tests/vendors.php - must return a list of Composer vendor names', false],
+	"throw new LogicException('Reason');" => ['tests/vendors.php - LogicException: Reason at vendors.php:1', false],
+	"return ['acme', 'gone'];" => ['gone - has no package in vendor/', true],
+] as $code => [$message, $runs]) {
+	test('A tests/vendors.php with ' . $code . ' fails the run, and the suites that are found run', function () use ($code, $message, $runs): void {
+		$suite = ['a/run.php' => says("PASS a\n1 passed, 0 failed")];
+		$root = app(['home/run.php' => $suite['a/run.php']], ['acme/shop' => $suite]);
 		put($root, 'tests/vendors.php', '<?php ' . $code);
-		$run = run($root);
-		check($run[0] === 1 && \in_array('FAIL tests/vendors.php - must return a list of Composer vendor names', $run[1], true), $code . ' did not fail the run: ' . \json_encode($run));
-		same([0, ['== home/run.php', '== total (1 suite)']], [0, $headings($run)]);
+
+		same([1, ['FAIL ' . $message, '== home/run.php', 'PASS a', '1 passed, 0 failed', ...($runs ? ['== acme/shop a/run.php', 'PASS a', '1 passed, 0 failed'] : []), $runs ? '== total (2 suites)' : '== total (1 suite)', ($runs ? 2 : 1) . ' passed, 1 failed, 0 skipped']], run($root));
+	});
+}
+
+test('An app in a directory whose name is a pattern runs its own suites, and not those of the directory beside it', function (): void {
+	$parent = tempDir();
+
+	foreach (['copy[a]' => 'own', 'copya' => 'other'] as $directory => $name) {
+		\rename(app([$name . '/run.php' => says("PASS a\n1 passed, 0 failed")], ['citomni/' . $name => ['b/run.php' => says("PASS b\n1 passed, 0 failed")]]), $parent . '/' . $directory);
 	}
+
+	same([0, ['== own/run.php', '== citomni/own b/run.php', '== total (2 suites)']], headings($parent . '/copy[a]'));
 });
 
 test('Arguments choose the suites of the app or of a package, whatever its vendor', function (): void {
 	$suite = ['a/run.php' => says("PASS a\n1 passed, 0 failed")];
 	$root = app(['home/run.php' => $suite['a/run.php']], ['citomni/one' => $suite, 'acme/shop' => $suite, 'citomni/none' => []]);
-	$headings = static fn(array $run): array => \array_values(\preg_grep('/^==/', $run[1]));
 
-	same([0, ['== home/run.php', '== total (1 suite)']], [0, $headings(run($root, ['app']))]);
-	same([0, ['== acme/shop a/run.php', '== citomni/one a/run.php', '== total (2 suites)']], [0, $headings(run($root, ['acme/shop', 'citomni/one', 'acme/shop']))]);
+	same([0, ['== home/run.php', '== total (1 suite)']], headings($root, ['app']));
+	same([0, ['== acme/shop a/run.php', '== citomni/one a/run.php', '== total (2 suites)']], headings($root, ['acme/shop', 'citomni/one', 'acme/shop']));
 
 	[$exit, $lines] = run($root, ['app', 'citomni/none', 'citomni/gone']);
 	same([1, ['FAIL citomni/none - has no suites', 'FAIL citomni/gone - is not installed in vendor/', '== home/run.php']], [$exit, \array_slice($lines, 0, 3)]);

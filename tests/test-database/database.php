@@ -121,10 +121,12 @@ test('A database that is left behind is dropped when the suite ends, also throug
 });
 
 test('A server that refuses the user is named with the user, and the password is not', function (): void {
-	$worker = runPhp(__DIR__ . '/worker.php', ['return'], ['CITOMNI_TEST_PASSWORD' => 'Wrong-password-1'] + \getenv());
+	$password = 'wrong-' . \bin2hex(\random_bytes(6));
+	$worker = runPhp(__DIR__ . '/worker.php', ['return'], ['CITOMNI_TEST_PASSWORD' => $password] + \getenv());
 
-	check($worker['exit'] !== 0 && \str_contains($worker['out'], 'Cannot connect to the test server as citomni_test@127.0.0.1:3306: '), 'Wrong message: ' . $worker['out']);
-	check(!\str_contains($worker['out'], 'Wrong-password-1'), 'The output holds the password');
+	// And not a server that does not answer.
+	check($worker['exit'] !== 0 && \str_contains($worker['out'], "Cannot connect to the test server as citomni_test@127.0.0.1:3306: Access denied for user 'citomni_test'@"), 'Wrong message: ' . $worker['out']);
+	check(!\str_contains($worker['out'], $password), 'The output holds the password');
 });
 
 done();

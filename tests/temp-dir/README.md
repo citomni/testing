@@ -23,16 +23,16 @@ Expected result:
 | `run.php` | The suite. |
 | `worker.php` | A process that serves an app from a directory of `TempDir` and ends without stopping the server or removing the directory. |
 
-The link in the fourth check is a junction on Windows, because a junction needs no rights there and PHP does not report it as a link. On other systems it is a symbolic link.
+The links in the fourth check are junctions on Windows, because a junction needs no rights there and PHP does not report it as a link. On other systems they are symbolic links.
 
 ## Checks
 
 | Check | Covers |
 |---|---|
 | create() makes an empty directory of its own, with its name in the path | The form of the path, which resolves to itself |
-| remove() removes the directory with everything in it, and a second call does nothing | Folders in folders, a hidden file, a name that is not ASCII |
+| remove() removes the directory with everything in it, and a second call does nothing | Folders in folders, a hidden file, a name that is not ASCII; a later directory at the same path stays |
 | remove() refuses a directory that create() did not make | The `\LogicException`; the directory stays |
-| A link in the directory goes, and what it leads to stays | A link to a directory with files in it, as to the checkout of a package |
+| A link in the directory goes, also one that leads nowhere, and what it leads to stays | A link to a directory with files in it, as to the checkout of a package, and one to a directory that is gone |
 | A directory that is left behind is removed when the suite ends, after all other shutdown functions, also through an uncaught exception | The end of a suite in a process of its own, with a server that holds a file open |
 
 `php tests/run.php` runs every suite of the package.

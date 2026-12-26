@@ -35,26 +35,6 @@ if (\PHP_SAPI !== 'cli') {
 require \dirname(__DIR__) . '/bootstrap.php';
 
 
-/**
- * Make a link to a directory in the way that needs no rights on the operating system.
- *
- * @param  string  $target
- * @param  string  $link
- * @return void
- */
-function linkTo(string $target, string $link): void {
-	if (\PHP_OS_FAMILY !== 'Windows') {
-		\symlink($target, $link);
-
-		return;
-	}
-
-	// A junction. PHP makes none itself.
-	\exec('mklink /J ' . \escapeshellarg(\strtr($link, '/', '\\')) . ' ' . \escapeshellarg(\strtr($target, '/', '\\')));
-	\clearstatcache(true);
-}
-
-
 test('create() makes an empty directory of its own, with its name in the path', function (): void {
 	$first = TempDir::create('testing_example');
 	$second = TempDir::create('testing_example');
@@ -75,6 +55,13 @@ test('remove() removes the directory with everything in it, and a second call do
 
 	check(!\file_exists($directory), 'The directory is still there');
 	TempDir::remove($directory);
+	// Someone else's directory, which happens to be at the same path.
+	\mkdir($directory);
+	\file_put_contents($directory . '/file', 'x');
+	TempDir::remove($directory);
+	check(\is_file($directory . '/file'), 'A later directory at the same path is gone');
+	\unlink($directory . '/file');
+	\rmdir($directory);
 });
 
 test('remove() refuses a directory that create() did not make', function (): void {
@@ -91,18 +78,21 @@ test('remove() refuses a directory that create() did not make', function (): voi
 	check(false, 'Nothing was thrown');
 });
 
-test('A link in the directory goes, and what it leads to stays', function (): void {
+test('A link in the directory goes, also one that leads nowhere, and what it leads to stays', function (): void {
 	$checkout = tempDir();
 	\mkdir($checkout . '/src');
 	\file_put_contents($checkout . '/src/file', 'x');
+	$gone = tempDir();
 	$directory = TempDir::create('testing_example');
 	\mkdir($directory . '/vendor');
 	linkTo($checkout, $directory . '/vendor/package');
-	check(\is_file($directory . '/vendor/package/src/file'), 'There is no link');
+	linkTo($gone, $directory . '/vendor/gone');
+	check(\is_file($directory . '/vendor/package/src/file') && \is_dir($directory . '/vendor/gone'), 'There are no links');
+	\rmdir($gone);
 	TempDir::remove($directory);
 
-	check(!\file_exists($directory), 'The directory is still there');
 	check(\is_file($checkout . '/src/file'), 'The file behind the link is gone');
+	check(!\file_exists($directory), 'The directory is still there');
 });
 
 test('A directory that is left behind is removed when the suite ends, after all other shutdown functions, also through an uncaught exception', function (): void {

@@ -24,13 +24,16 @@ namespace CitOmni\Testing;
  * Rules:
  * - Need nothing but PHP and this package: No App, no cfg, no autoloader and no other package, so
  *   the suites of a broken kernel run as well.
- * - Take nothing for a pass that a suite has not reported: An end without totals, totals of nothing
- *   and skips without a reason are failures.
+ * - Take nothing for a pass that a suite has not reported: An end without totals, totals of nothing,
+ *   skips without a reason, and a suite or a package that cannot be read are failures.
  */
 class Runner {
 
 	/** Composer vendor names whose installed packages an app runs the suites of when it has no tests/vendors.php. */
 	private const array DEFAULT_VENDORS = ['citomni'];
+
+	/** Pattern of a Composer vendor name. */
+	private const string VENDOR = '/^[a-z0-9]([_.-]?[a-z0-9]+)*$/D';
 
 	/** Suites started. */
 	private int $suites = 0;
@@ -69,14 +72,17 @@ class Runner {
 	 *   suite, each group in alphabetical order.
 	 * - Passes the output of each suite on under a heading with its path below tests/.
 	 * - Ends stdout with a line with the number of checks that passed, failed and were skipped.
-	 * - Fails when a check failed, when a suite ended without totals or against them, when a suite
-	 *   counts skips and gives no reason, and when no check ran.
+	 * - Fails when a check failed, when a suite ended without totals, against them or with two, when
+	 *   a skipped check has no SKIP line with a reason, when a suite cannot be read, and when no
+	 *   check ran.
 	 *
 	 * @param  string  $root  Root of the package.
 	 * @return int  Exit code of the run: 0 when nothing failed, 1 otherwise.
 	 */
 	public static function package(string $root): int {
-		return new self()->run(self::find($root));
+		$runner = new self();
+
+		return $runner->run($runner->find($root));
 	}
 
 
@@ -89,8 +95,9 @@ class Runner {
 	 * - Without arguments, takes the packages of the vendors that tests/vendors.php returns, or
 	 *   those of citomni when the app has no such file, and lists the packages that have no
 	 *   suites.
-	 * - Fails when tests/vendors.php returns anything but a list of names, and when a package that
-	 *   an argument names is not installed or has no suites.
+	 * - Fails when tests/vendors.php throws or returns anything but a list of names, when a listed
+	 *   vendor has no package in vendor/, when a package there cannot be read, and when a package
+	 *   that an argument names is not installed or has no suites.
 	 *
 	 * Notes:
 	 * - Sets CITOMNI_TEST_VENDOR to the app's vendor/ for every suite, also over an inherited
@@ -104,34 +111,17 @@ class Runner {
 	public static function app(string $root, array $arguments): int {
 		$vendor = $root . '/vendor';
 		$runner = new self(['CITOMNI_TEST_VENDOR' => $vendor] + \getenv());
-		$suites = $arguments === [] || \in_array('app', $arguments, true) ? self::find($root) : [];
-		$packages = \array_diff(\array_unique($arguments), ['app']);
+		$suites = $arguments === [] || \in_array('app', $arguments, true) ? $runner->find($root) : [];
+		$packages = $arguments === [] ? $runner->packages($root) : \array_diff(\array_unique($arguments), ['app']);
 		$without = [];
 
-		if ($arguments === []) {
-			$file = $root . '/tests/vendors.php';
-			// The closure keeps the variables of the app's file out of this method.
-			$vendors = \is_file($file) ? (static fn(): mixed => require $file)() : self::DEFAULT_VENDORS;
-
-			if (!\is_array($vendors) || !\array_is_list($vendors) || \array_any($vendors, static fn(mixed $name): bool => !\is_string($name) || $name === '')) {
-				$runner->fail('tests/vendors.php', 'must return a list of Composer vendor names');
-				$vendors = [];
-			}
-
-			foreach ($vendors as $name) {
-				foreach (\glob($vendor . '/' . $name . '/*', \GLOB_ONLYDIR) ?: [] as $directory) {
-					$packages[] = $name . '/' . \basename($directory);
-				}
-			}
-
-			\sort($packages);
-		}
-
 		foreach ($packages as $package) {
-			$found = self::find($vendor . '/' . $package, $package . ' ');
+			$failed = $runner->failed;
+			$found = $runner->find($vendor . '/' . $package, $package . ' ');
 			$suites += $found;
 
-			if ($found !== []) {
+			// What cannot be read is reported as that, and not as a package without suites.
+			if ($found !== [] || $runner->failed > $failed) {
 				continue;
 			}
 
@@ -147,25 +137,128 @@ class Runner {
 
 
 	/**
+	 * Return the packages in vendor/ of an app whose vendor the app lists.
+	 *
+	 * Behavior:
+	 * - A list that cannot be used, and a listed vendor without a package, count as a failure each.
+	 *
+	 * @param  string  $root  Root of the app.
+	 * @return list<string>  Composer names, in alphabetical order.
+	 */
+	private function packages(string $root): array {
+		$file = $root . '/tests/vendors.php';
+
+		try {
+			// The closure keeps the variables of the app's file out of this method.
+			$vendors = \is_file($file) ? (static fn(): mixed => require $file)() : self::DEFAULT_VENDORS;
+		} catch (\Throwable $e) {
+			$this->fail('tests/vendors.php', $e::class . ': ' . $e->getMessage() . ' at ' . \basename($e->getFile()) . ':' . $e->getLine());
+
+			return [];
+		}
+
+		if (!\is_array($vendors) || !\array_is_list($vendors) || \array_any($vendors, static fn(mixed $name): bool => !\is_string($name) || \preg_match(self::VENDOR, $name) !== 1)) {
+			$this->fail('tests/vendors.php', 'must return a list of Composer vendor names');
+
+			return [];
+		}
+
+		$packages = [];
+
+		foreach (\array_unique($vendors) as $vendor) {
+			$failed = $this->failed;
+			$found = \array_map(static fn(string $name): string => $vendor . '/' . $name, $this->directories($root . '/vendor/' . $vendor, $vendor));
+
+			if ($found === [] && $this->failed === $failed) {
+				$this->fail($vendor, 'has no package in vendor/');
+			}
+
+			\array_push($packages, ...$found);
+		}
+
+		\sort($packages);
+
+		return $packages;
+	}
+
+
+	/**
 	 * Find the suites below tests/ of a directory.
+	 *
+	 * Behavior:
+	 * - Each directory there that cannot be read counts as a failure.
 	 *
 	 * @param  string  $root
 	 * @param  string  $prefix  Start of their headings.
 	 * @return array<string,string>  Script by heading, in the order in which they run.
 	 */
-	private static function find(string $root, string $prefix = ''): array {
-		$suites = [];
+	private function find(string $root, string $prefix = ''): array {
+		$suites = ['run.php' => [], 'database.php' => []];
 
-		foreach (['run.php', 'database.php'] as $name) {
-			$scripts = \glob($root . '/tests/*/' . $name) ?: [];
-			\sort($scripts);
+		foreach ($this->directories($root . '/tests', $prefix . 'tests') as $suite) {
+			$directory = $root . '/tests/' . $suite;
 
-			foreach ($scripts as $script) {
-				$suites[$prefix . \basename(\dirname($script)) . '/' . $name] = $script;
+			foreach (\array_intersect(\array_keys($suites), $this->entries($directory, $prefix . 'tests/' . $suite)) as $script) {
+				$suites[$script][$prefix . $suite . '/' . $script] = $directory . '/' . $script;
 			}
 		}
 
-		return $suites;
+		return $suites['run.php'] + $suites['database.php'];
+	}
+
+
+	/**
+	 * Return the names of the directories in a directory, in alphabetical order.
+	 *
+	 * Behavior:
+	 * - An entry that leads nowhere, such as a link to a checkout that has moved, counts as a
+	 *   failure.
+	 *
+	 * @param  string  $path
+	 * @param  string  $name  What a report calls the directory.
+	 * @return list<string>
+	 * @see self::entries()  For a directory that does not exist or cannot be read.
+	 */
+	private function directories(string $path, string $name): array {
+		$directories = [];
+
+		foreach ($this->entries($path, $name) as $entry) {
+			if (\is_dir($path . '/' . $entry)) {
+				$directories[] = $entry;
+			} elseif (!\is_file($path . '/' . $entry)) {
+				$this->fail($name . '/' . $entry, 'cannot be read');
+			}
+		}
+
+		return $directories;
+	}
+
+
+	/**
+	 * Return the names in a directory, in alphabetical order.
+	 *
+	 * Behavior:
+	 * - A directory that cannot be read counts as a failure. One that does not exist is empty.
+	 *
+	 * @param  string  $path
+	 * @param  string  $name  What a report calls the directory.
+	 * @return list<string>
+	 */
+	private function entries(string $path, string $name): array {
+		if (!\is_dir($path)) {
+			return [];
+		}
+
+		// Not glob(), which reads brackets in the path as a pattern and says nothing of what it cannot read.
+		$entries = @\scandir($path);
+
+		if ($entries === false) {
+			$this->fail($name, 'cannot be read');
+
+			return [];
+		}
+
+		return \array_values(\array_diff($entries, ['.', '..']));
 	}
 
 
@@ -230,22 +323,24 @@ class Runner {
 		}
 
 		\fclose($pipes[0]);
-		$last = '';
+		$totals = [];
+		$summaries = 0;
 		$reasons = 0;
 
 		while (($line = \fgets($pipes[1])) !== false) {
 			\fwrite(\STDOUT, $line);
 
+			// Each line that is not empty replaces the totals, so those of the last one stay.
 			if (\trim($line) !== '') {
-				$last = \rtrim($line, "\r\n");
-				$reasons += \preg_match('/^SKIP \S/', $line);
+				$summaries += \preg_match('/^(\d+) passed, (\d+) failed(?:, (\d+) skipped)?$/D', \rtrim($line, "\r\n"), $totals);
+				$reasons += \preg_match('/^SKIP \S.*: \S/', $line);
 			}
 		}
 
 		\fclose($pipes[1]);
 		$exit = \proc_close($process);
 
-		if (\preg_match('/^(\d+) passed, (\d+) failed(?:, (\d+) skipped)?$/D', $last, $totals) !== 1) {
+		if ($totals === []) {
 			$this->fail($heading, "ended without totals, with exit code {$exit}");
 
 			return;
@@ -260,8 +355,10 @@ class Runner {
 			$this->fail($heading, "exit code {$exit}, although no check failed");
 		} elseif ($passed + $failed + $skipped === 0) {
 			$this->fail($heading, 'ran no check');
-		} elseif ($skipped > 0 && $reasons === 0) {
-			$this->fail($heading, 'skipped a check without a SKIP line that says why');
+		} elseif ($summaries > 1) {
+			$this->fail($heading, "printed its totals {$summaries} times");
+		} elseif ($reasons !== $skipped) {
+			$this->fail($heading, "counts {$skipped} skipped, but {$reasons} SKIP lines say why");
 		}
 	}
 

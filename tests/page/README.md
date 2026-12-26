@@ -11,7 +11,7 @@ php tests/page/run.php
 Expected result:
 
 ```
-19 passed, 0 failed
+21 passed, 0 failed
 ```
 
 `PASS` lines go to stdout, `FAIL` lines to stderr. The last line holds the totals, and the exit code is 1 when a check fails.
@@ -42,7 +42,9 @@ The error handler of the suite throws on every warning, also on one that `@` sil
 | press() presses a key with its modifiers, and a letter with Control types nothing | Control, Shift+Tab, and Enter that sends a form |
 | choose() chooses an option, and refuses one that is not there | `choose()` |
 | attach() chooses files in place of those that a field has | `attach()` with one and several files |
-| A click leads to a page, travel() goes back and forward, and says whether the browser had kept the page | `arrive()`, and the back/forward cache with a page that is kept and one that is not |
+| arrive() waits for the page that a click leads to | `arrive()` |
+| travel() goes back and forward to pages that the browser has kept, and says so | The back/forward cache, which `chrome-headless-shell` does not have |
+| travel() goes back and forward to pages that the browser loads again, and says so | Pages that the browser cannot keep |
 | reload() loads the page again | `reload()` |
 | The question whether to leave a page is answered, and it is a fault when the browser does not ask | `clickAndAnswer()` with both answers, `gotoAndLeave()` |
 | A page has the viewport and the preferences that it is given, and both can change | `resize()`, `media()` and their settings |

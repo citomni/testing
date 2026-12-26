@@ -67,7 +67,7 @@ An app gets the file from citomni/kernel, which calls `Runner::app()`: the suite
 
 - `tests/<suite>/run.php` of every suite runs before `tests/<suite>/database.php` of every suite, each group in alphabetical order.
 - The last line has the totals, also when they are zero: `193 passed, 0 failed, 2 skipped`. The exit code is 0 when nothing failed and 1 otherwise.
-- These count as a failure besides a failed check: a suite that ends without totals, with an exit code although no check failed, or without having run a check; a skip without a line that says why; and a run in which no check ran, such as one in which every suite was skipped. Skips alone do not fail a run in which another check has passed.
+- These count as a failure besides a failed check: a suite that ends without totals, prints them twice, ends with an exit code although no check failed, or runs no check; skips that do not match the `SKIP <name>: <reason>` lines; a suite or a package that cannot be read; a vendor in the app's `tests/vendors.php` without a package in `vendor/`; and a run in which no check ran, such as one in which every suite was skipped. Skips alone do not fail a run in which another check has passed.
 
 A suite that hangs is not stopped. It is the one below the last heading; end the run with Ctrl+C.
 
@@ -204,7 +204,7 @@ A certificate error stops a page, as it does for a user. For a self-signed test 
 | macOS | Google Chrome, Chromium and Microsoft Edge in `/Applications`; then `google-chrome` and `chromium` on `PATH` |
 | Others | `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`, `chrome`, `microsoft-edge` and `microsoft-edge-stable` on `PATH` |
 
-No setting and no environment variable selects the browser. Without one, `start()` throws with the places where it looked, and the suite fails.
+No setting and no environment variable selects the browser. Without one, `start()` throws with the places where it looked, and the suite fails. `chrome-headless-shell` under one of these names is not enough: It keeps no page for Back and Forward, so checks of pages that are kept fail in it.
 
 ---
 
