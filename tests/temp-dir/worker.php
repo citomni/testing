@@ -22,10 +22,12 @@ use CitOmni\Testing\TempDir;
  * Worker process of the temp-dir suite, not a suite of its own: Makes a directory, serves an app
  * from it, and ends without stopping the server or removing the directory. Its last shutdown
  * function prints the path and whether the directory was still there. With closed, it removes the
- * directory while TMPDIR is closed to it for a moment, and prints whether the directory is gone.
+ * directory while the one above is closed to it for a moment, and prints whether it is gone. The one
+ * above must be a directory of the suite, because it gets other modes.
  *
  * Usage:
- *   php tests/temp-dir/worker.php return|throw|closed
+ *   php tests/temp-dir/worker.php return|throw
+ *   php -d sys_temp_dir=<directory> tests/temp-dir/worker.php closed <directory>
  */
 
 if (\PHP_SAPI !== 'cli') {
@@ -42,6 +44,11 @@ $directory = TempDir::create('testing_worker');
 
 if ($argv[1] === 'closed') {
 	$parent = \dirname($directory);
+
+	if ($parent !== $argv[2]) {
+		throw new \RuntimeException('The directory is not made in the one of the suite: ' . $directory);
+	}
+
 	\chmod($parent, 0);
 	$opener = \proc_open([...HttpServer::phpCommand(), '-r', 'usleep(300_000); chmod($argv[1], 0700);', $parent], [], $pipes);
 	TempDir::remove($directory);

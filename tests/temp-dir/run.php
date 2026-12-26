@@ -111,7 +111,8 @@ if (\fileowner(tempDir()) === 0) {
 	skip($closed, 'needs POSIX file modes and a user other than root');
 } else {
 	test($closed, function (): void {
-		$worker = runPhp(__DIR__ . '/worker.php', ['closed'], ['TMPDIR' => tempDir()] + \getenv());
+		$parent = tempDir();
+		$worker = runPhp(__DIR__ . '/worker.php', ['closed', $parent], ini: ['sys_temp_dir' => $parent]);
 
 		check($worker['exit'] === 0 && \trim($worker['out']) === 'directory is gone', 'The worker says: ' . $worker['out']);
 	});

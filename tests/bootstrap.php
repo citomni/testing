@@ -228,13 +228,14 @@ function linkTo(string $target, string $link): void {
  * @param  string  $script  Absolute path.
  * @param  list<string>  $args
  * @param  array<string,string>|null  $env  Whole environment of the script, or null for that of the suite.
+ * @param  array<string,string>  $ini  INI settings of the script, over those of php.ini.
  * @return array{exit:int,out:string}  Exit code, and what the script wrote to stdout and stderr.
  */
-function runPhp(string $script, array $args, ?array $env = null): array {
+function runPhp(string $script, array $args, ?array $env = null, array $ini = []): array {
 	// A file instead of a pipe, so a script that writes much cannot block on a full pipe. One
 	// handle for both outputs, because on Windows two would overwrite each other.
 	$out = tempDir() . '/out';
-	$process = \proc_open([...HttpServer::phpCommand(), $script, ...$args], [0 => ['pipe', 'r'], 1 => ['file', $out, 'a'], 2 => ['redirect', 1]], $pipes, null, $env);
+	$process = \proc_open([...HttpServer::phpCommand($ini), $script, ...$args], [0 => ['pipe', 'r'], 1 => ['file', $out, 'a'], 2 => ['redirect', 1]], $pipes, null, $env);
 	\fclose($pipes[0]);
 	$exit = \proc_close($process);
 
