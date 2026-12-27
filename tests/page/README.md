@@ -11,7 +11,7 @@ php tests/page/run.php
 Expected result:
 
 ```
-21 passed, 0 failed
+22 passed, 0 failed
 ```
 
 `PASS` lines go to stdout, `FAIL` lines to stderr. The last line holds the totals, and the exit code is 1 when a check fails.
@@ -35,6 +35,7 @@ The error handler of the suite throws on every warning, also on one that `@` sil
 | problems() takes the scripts that failed and the dialogs that opened, each once | `problems()` while a dialog holds the page back |
 | until() waits for a state | `until()` |
 | click() clicks an element far down as a user does, and returns the place for the next click of a row | Trusted events, `clickAt()` with the number of a click, a hidden element |
+| click() waits until a click hits the element, and says what it hits instead | An element under another one for a while and for good, and a field under its label |
 | doubleClick() clicks twice in the same place, whatever the first click puts there | An element that goes after the first click |
 | pointAt() moves the mouse and clicks nothing | `:hover` |
 | tap() touches an element of a page with a touch screen | The setting `touch` |

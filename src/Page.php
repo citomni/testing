@@ -347,7 +347,7 @@ class Page {
 	 *
 	 * @param  string  $selector
 	 * @return array{x:float,y:float}  The place in the viewport, for a clickAt() that follows.
-	 * @throws \RuntimeException  When the page does not show the element.
+	 * @throws \RuntimeException  When the page does not show the element, or a click there hits something else for 5 seconds.
 	 */
 	public function click(string $selector): array {
 		$place = $this->place($selector);
@@ -362,7 +362,7 @@ class Page {
 	 *
 	 * @param  string  $selector
 	 * @return void
-	 * @throws \RuntimeException  When the page does not show the element.
+	 * @throws \RuntimeException  When the page does not show the element, or a click there hits something else for 5 seconds.
 	 */
 	public function doubleClick(string $selector): void {
 		$this->mouse($this->click($selector), 2);
@@ -399,7 +399,7 @@ class Page {
 	 *
 	 * @param  string  $selector
 	 * @return void
-	 * @throws \RuntimeException  When the page does not show the element.
+	 * @throws \RuntimeException  When the page does not show the element, or a click there hits something else for 5 seconds.
 	 */
 	public function tap(string $selector): void {
 		$place = $this->place($selector);
@@ -541,14 +541,41 @@ class Page {
 	// ----------------------------------------------------------------
 
 	/**
-	 * Scroll an element into view and return its middle.
+	 * Scroll an element into view and return its middle, once a click there hits the element.
 	 *
 	 * @param  string  $selector
 	 * @return array{x:float,y:float}  Place in the viewport.
-	 * @throws \RuntimeException  When the page does not show the element.
+	 * @throws \RuntimeException  When the page does not show the element, or a click there hits something else for 5 seconds.
 	 */
 	private function place(string $selector): array {
-		return $this->js('const element = dom.one(args[0]); if (!element.checkVisibility()) { throw new Error("Hidden: " + args[0]); } element.scrollIntoView({ block: "center" }); const box = element.getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2 };', $selector);
+		$deadline = \hrtime(true) + (int)(self::PATIENCE * 1e9);
+
+		do {
+			[$place, $cover] = $this->js(<<<'JS'
+				const element = dom.one(args[0]);
+
+				if (!element.checkVisibility()) {
+					throw new Error('Hidden: ' + args[0]);
+				}
+
+				element.scrollIntoView({ block: 'center' });
+
+				const box = element.getBoundingClientRect();
+				const place = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+				const hit = document.elementFromPoint(place.x, place.y);
+				const hits = element.contains(hit) || hit?.closest('label')?.control === element;
+
+				return [place, hits ? null : (hit?.outerHTML ?? 'nothing').slice(0, 100)];
+				JS, $selector);
+
+			if ($cover === null) {
+				return $place;
+			}
+
+			\usleep(10_000);
+		} while (\hrtime(true) < $deadline);
+
+		throw new \RuntimeException("Waited 5 seconds in vain for a click on {$selector} to hit it. It hits this: {$cover}");
 	}
 
 

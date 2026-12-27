@@ -145,6 +145,18 @@ test('click() clicks an element far down as a user does, and returns the place f
 	throws('Hidden: #hidden', fn() => $page->click('#hidden'));
 }));
 
+test('click() waits until a click hits the element, and says what it hits instead', $inPage(function (Page $page): void {
+	$page->goto('/items');
+	$page->js('const cover = document.createElement("div"); cover.id = "cover"; cover.style = "position: fixed; inset: 0"; document.body.append(cover); setTimeout(() => cover.remove(), 300);');
+	$page->click('#low');
+	$page->js('dom.one("#low").outerHTML = "<label><input id=\\"low\\" type=\\"checkbox\\" style=\\"position: absolute; z-index: -1\\">Low</label>"; document.body.style = "position: relative; z-index: 0";');
+	$page->click('#low');
+
+	same([['click', 'low', 1, true]], \array_slice(seen($page), 0, 1), 'Clicks');
+	$page->js('const cover = document.createElement("div"); cover.id = "cover"; cover.style = "position: fixed; inset: 0"; document.body.append(cover);');
+	throws('Waited 5 seconds in vain for a click on #low to hit it. It hits this: <div id="cover"', fn() => $page->click('#low'));
+}));
+
 test('doubleClick() clicks twice in the same place, whatever the first click puts there', $inPage(function (Page $page): void {
 	$page->goto('/items');
 	$page->js('dom.one("#link").addEventListener("click", (event) => { event.preventDefault(); event.target.hidden = true; });');

@@ -230,6 +230,7 @@ $page->close();
 ```
 
 - `click()`, `doubleClick()`, `clickAt()`, `pointAt()`, `tap()`, `type()` and `press()` send real input events, so focus, user activation and default actions are the browser's own. An element that the page does not show cannot be clicked.
+- `click()`, `doubleClick()` and `tap()` wait until a click hits the element, as after something that covered it for a moment. When it does not within 5 seconds, they say what the click hits instead. To click whatever is there, use `clickAt()`.
 - `choose()` chooses an option of a select element, and `attach()` chooses files.
 - `goto()`, `reload()` and `travel()` load a page, and `travel()` says whether the browser had kept it in its back/forward cache. `clickAndAnswer()` and `gotoAndLeave()` answer the browser's question whether to leave a page.
 - `until()` waits for a state, and `settle()` gives something that must not happen the time to happen.
