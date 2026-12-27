@@ -132,7 +132,8 @@ test('A database that is left behind is dropped when the suite ends, also throug
 
 test('A server that refuses the user is named with the user, and the password is not', function (): void {
 	$password = 'wrong-' . \bin2hex(\random_bytes(6));
-	$worker = runPhp(__DIR__ . '/worker.php', ['return'], ['CITOMNI_TEST_PASSWORD' => $password] + \getenv());
+	// PHP writes the message of the uncaught exception, and only where the php.ini lets it.
+	$worker = runPhp(__DIR__ . '/worker.php', ['return'], ['CITOMNI_TEST_PASSWORD' => $password] + \getenv(), ['display_errors' => '1', 'error_reporting' => '-1']);
 
 	// 1045 is a refused user, and not a server that does not answer. The server says so in the language it is set to.
 	check($worker['exit'] !== 0 && \preg_match('/^code=1045$/m', $worker['out']) === 1, 'Wrong failure: ' . $worker['out']);

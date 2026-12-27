@@ -274,6 +274,17 @@ test('An app runs its own suites and then those of its citomni packages, with it
 	same([0, [...$suite('home/database.php'), ...$suite('citomni/one c/run.php'), ...$suite('citomni/one b/database.php'), ...$suite('citomni/two b/run.php'), '== packages without suites', 'citomni/none', '== total (4 suites)', '4 passed, 0 failed, 0 skipped']], run($root, env: ['CITOMNI_TEST_VENDOR' => '/elsewhere'] + \getenv()));
 });
 
+test('A directory beside the packages with a name that no package can have is none', function (): void {
+	$suite = ['a/run.php' => says("PASS a\n1 passed, 0 failed")];
+	$root = app(['home/run.php' => $suite['a/run.php']], ['citomni/one--two_3.x' => $suite, 'citomni/Older' => []]);
+
+	foreach (['@eaDir', 'lost+found', '.hidden', '#recycle', 'one two', 'one-'] as $name) {
+		put($root, 'vendor/citomni/' . $name . '/tests/a/run.php', "<?php\n" . says("FAIL a\n0 passed, 1 failed", 1));
+	}
+
+	same([0, ['== home/run.php', 'PASS a', '1 passed, 0 failed', '== citomni/one--two_3.x a/run.php', 'PASS a', '1 passed, 0 failed', '== packages without suites', 'citomni/Older', '== total (2 suites)', '2 passed, 0 failed, 0 skipped']], run($root));
+});
+
 test('A package whose suites are all skipped does not fail the run of the app', function (): void {
 	[$exit, $lines] = run(app(['home/run.php' => says("PASS a\n1 passed, 0 failed")], ['citomni/one' => ['b/run.php' => says("SKIP b/run.php: Needs citomni/two\n0 passed, 0 failed, 1 skipped")]]));
 

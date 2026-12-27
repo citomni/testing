@@ -35,6 +35,9 @@ class Runner {
 	/** Pattern of a Composer vendor name. */
 	private const string VENDOR = '/^[a-z0-9]([_.-]?[a-z0-9]+)*$/D';
 
+	/** Pattern of a Composer package name after the vendor, also with the uppercase letters of older ones. */
+	private const string PACKAGE = '/^[a-z0-9]+(([_.]|-{1,2})[a-z0-9]+)*$/Di';
+
 	/** Suites started. */
 	private int $suites = 0;
 
@@ -150,7 +153,9 @@ class Runner {
 
 		foreach (\array_unique($this->vendors($root)) as $vendor) {
 			$failed = $this->failed;
-			$found = \array_map(static fn(string $name): string => $vendor . '/' . $name, $this->directories($root . '/vendor/' . $vendor, $vendor));
+			// File servers keep directories of their own beside others, such as @eaDir and lost+found.
+			$names = \preg_grep(self::PACKAGE, $this->directories($root . '/vendor/' . $vendor, $vendor));
+			$found = \array_map(static fn(string $name): string => $vendor . '/' . $name, $names);
 
 			if ($found === [] && $this->failed === $failed) {
 				$this->fail($vendor, 'has no package in vendor/');

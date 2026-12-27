@@ -11,10 +11,10 @@ php tests/runner/run.php
 Expected result:
 
 ```
-33 passed, 0 failed
+34 passed, 0 failed
 ```
 
-On Windows, and when root runs the suite, no directory can be closed to the user, so that check is skipped: `32 passed, 0 failed, 1 skipped`.
+On Windows, and when root runs the suite, no directory can be closed to the user, so that check is skipped: `33 passed, 0 failed, 1 skipped`.
 
 `PASS` and `SKIP` lines go to stdout, `FAIL` lines to stderr. The last line holds the totals, and the exit code is 1 when a check fails.
 
@@ -32,6 +32,7 @@ On Windows, and when root runs the suite, no directory can be closed to the user
 | What cannot be read fails the run: a link that leads nowhere among the suites or the packages, or to the suites of one | A junction on Windows, a symbolic link elsewhere |
 | A directory that the user may not read fails the run: one suite, all of a package, or the package itself | POSIX file modes |
 | An app runs its own suites and then those of its citomni packages, with its own vendor/ in CITOMNI_TEST_VENDOR | `Runner::app()`: the order, the variable over an inherited one, packages of other vendors, packages without suites |
+| A directory beside the packages with a name that no package can have is none | What a file server puts there, such as `@eaDir` and `lost+found`, and names that packages do have |
 | A package whose suites are all skipped does not fail the run of the app | Skips in an app |
 | tests/vendors.php says which vendors an app runs the suites of | The list |
 | Six files that fail the run, and the suites that are found run | No list, names that are no Composer vendor names, an exception, and a vendor without a package in `vendor/` |
