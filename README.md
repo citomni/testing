@@ -90,6 +90,7 @@ $app = new TestApp($directory . '/app', [
 ], database: $database, files: __DIR__ . '/app');
 
 $pages = new PageRepository($app->app());                       // The App in the process of the suite.
+$other = $app->app(['package' => ['page_size' => 1]]);          // One App with cfg of its own.
 $server = $app->serve(\dirname(__DIR__) . '/autoload.php');     // The same app in a web server.
 $response = $server->request('GET', '/items.html');
 $errors = $app->errors();                                       // What the served app has logged.
@@ -98,8 +99,9 @@ $errors = $app->errors();                                       // What the serv
 - The providers are given in the order of a `config/providers.php`. citomni/http is always there, as in every app that answers requests.
 - The cfg of the suite wins over the files of the suite, and those over the baselines. `files` is a directory with what else the app has, such as `config/citomni_cfg.php`, `templates/` and `public/`.
 - A service is replaced through the service map, like in an app. The options of a double are written to disk, so they never hold a secret.
+- `app()` returns a new `App` for every call. A case that is about a cfg value, or that needs a double of its own, gives them to `app($cfg, $services)`: They are for that `App` alone, on top of those of the suite. It refuses them while the app has a compiled cache, which would hide them.
 - The baselines name no mail server and hold no password, so the app reaches no mailbox and no database that the suite has not given it. Outbound HTTP is not held back: Replace `curl` when the code under test uses it.
-- The environment is `dev`. `app()` defines `CITOMNI_APP_PATH` and `CITOMNI_ENVIRONMENT`, so one process has one app. A served app has a process of its own, so a suite can serve several.
+- The environment is `dev`. `app()` defines `CITOMNI_APP_PATH` and `CITOMNI_ENVIRONMENT`, so one process calls it on one `TestApp` only. A served app has a process of its own, so a suite can serve several.
 - Change no config of a served app, because OPcache may keep the earlier one. Serve another app instead.
 - The classes come from the autoloader of the suite. Templates, language files and icons are copied from beside the Registry that it loads, so they are of the same version. They are copies and no links, so removing the root removes nothing of a checkout.
 - `serve()` takes the file that registers this autoloader, for the process of the server. It must not put a double in place of a class of citomni/kernel.

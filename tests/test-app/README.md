@@ -17,15 +17,15 @@ php tests/test-app/database.php
 Expected results:
 
 ```
-9 passed, 0 failed
-2 passed, 0 failed
+12 passed, 0 failed
+3 passed, 0 failed
 ```
 
 Without the packages, each prints one `SKIP` line and ends with `0 passed, 0 failed, 1 skipped`. Without the server or the user, `database.php` fails. `PASS` and `SKIP` lines go to stdout, `FAIL` lines to stderr. The last line holds the totals, and the exit code is 1 when a check fails.
 
 ## How it works
 
-`acme/shop` declares one of each thing that an app takes from a package: a service, cfg, a template layer, routes, a language file and a Controller. Its `composer.json` makes the folder a package for `TestApp`; it is never installed. `app/` holds the files that the suite gives to the app.
+`acme/shop` declares one of each thing that an app takes from a package: a service, cfg, a template layer, routes, a language file and a Controller. Its `composer.json` makes the folder a package for `TestApp`; it is never installed. `app/` holds the files that both entry points give to the app. Two of them, `citomni_http_cfg.dev.php` and `services_http.php`, are the ones that the kernel reads last.
 
 The served apps load their classes through `tests/autoload.php`, like the suite.
 
@@ -33,16 +33,20 @@ The served apps load their classes through `tests/autoload.php`, like the suite.
 
 | Check | Covers |
 |---|---|
-| app() is the real App, whose cfg has the baselines of the packages, then the files of the suite and then its cfg | The order of the four sources of cfg, and a new `App` for each call |
+| app() is the real App, whose cfg has the baselines of the packages, then the files of the suite and then its cfg | The order of the sources of cfg, also that the suite wins over the config file that the kernel reads last, and a new `App` for each call |
+| app() gives cfg and services to one App, on top of what the suite has given all of them | The arguments of `app()`: They win over the files of the suite, what they leave out stays, and the next `App` does not get them |
+| A config file of the suite is evaluated in the app, so it can use CITOMNI_APP_PATH and __DIR__ | Both lead to the root of the app, for every `App` and for one with cfg of its own |
+| app() refuses cfg and services for one App while a compiled cache of the app would hide them | The `\LogicException`, with a cache of the cfg and with one of the services, and none after `App::clearCache()` |
 | A template finds the templates, the texts and the icons of the packages, and the templates of the app | The files below `vendor/` of the root |
 | The root holds copies of what it takes from a package, and no links | Every file and folder of the root |
 | A process runs one app: app() refuses a second one | The `\LogicException` |
 | A provider without a composer.json above it is refused | The `\RuntimeException` |
 | serve() answers a request with the Kernel, the routes and the Controllers of the packages | A page, a missing page, and an app that logs nothing |
-| A service of the suite replaces that of a package, with its options | A double through `config/services.php` |
+| A service of the suite replaces that of a package, with its options | A double through the service map |
 | A file in public/ is sent as it is, and the server has the INI settings of the caller | A name with a space, and `memory_limit` |
 | errors() takes what the served app has logged, each once | A Controller that throws |
-| The db service uses the database, in the process of the suite and in a web server | `database.php`: The database wins over the cfg of the suite, whose other keys stay |
+| The db service uses the database, in the process of the suite and in a web server | `database.php`: The database wins over the cfg and the files of the suite, whose other keys stay |
+| The cfg of one App does not lead its db service to another database | `database.php`: The database also wins over the cfg that `app()` gets |
 | No file of the app holds the password | `database.php`: Every file of the root, also those that the app has written |
 
 `php tests/run.php` runs every suite of the package.

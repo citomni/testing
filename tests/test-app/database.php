@@ -50,7 +50,7 @@ skipWithout('citomni/http', 'citomni/infrastructure', 'citomni/kernel');
 
 
 $database = TestDatabase::create('testing_test_app');
-$testApp = new TestApp(tempDir() . '/app', [InfrastructureRegistry::class, ShopRegistry::class], ['db' => ['name' => 'another', 'statement_cache_limit' => 1]], database: $database);
+$testApp = new TestApp(tempDir() . '/app', [InfrastructureRegistry::class, ShopRegistry::class], ['db' => ['name' => 'another', 'statement_cache_limit' => 1]], database: $database, files: __DIR__ . '/app');
 
 test('The db service uses the database, in the process of the suite and in a web server', function () use ($testApp, $database): void {
 	$app = $testApp->app();
@@ -59,6 +59,13 @@ test('The db service uses the database, in the process of the suite and in a web
 	check($app->db->fetchValue('SELECT DATABASE()') === $database->name, 'Wrong database in the process of the suite');
 	check($response['body'] === $database->name, 'Wrong database in the web server: ' . \json_encode([$response, $testApp->errors()]));
 	check($app->cfg->db->statement_cache_limit === 1, 'The rest of the cfg of the suite is gone');
+});
+
+test('The cfg of one App does not lead its db service to another database', function () use ($testApp, $database): void {
+	$app = $testApp->app(['db' => ['name' => 'another', 'statement_cache_limit' => 2]]);
+
+	check($app->db->fetchValue('SELECT DATABASE()') === $database->name, 'Wrong database');
+	check($app->cfg->db->statement_cache_limit === 2, 'The rest of the cfg is gone');
 });
 
 test('No file of the app holds the password', function () use ($testApp): void {

@@ -19,6 +19,7 @@ use CitOmni\Infrastructure\Boot\Registry as InfrastructureRegistry;
 use CitOmni\Kernel\App;
 use CitOmni\Testing\TestApp;
 use CitOmni\Testing\Tests\Support\Shop\Boot\Registry as ShopRegistry;
+use CitOmni\Testing\Tests\Support\Shop\Service\Prices;
 use CitOmni\Testing\Tests\Support\Shop\Service\PricesDouble;
 
 /*
@@ -56,7 +57,7 @@ const PROVIDERS = [InfrastructureRegistry::class, ShopRegistry::class];
 /** File that the served apps load their classes with. */
 const AUTOLOAD = __DIR__ . '/../autoload.php';
 
-$testApp = new TestApp(tempDir() . '/app', PROVIDERS, ['shop' => ['vat' => 0]], files: __DIR__ . '/app');
+$testApp = new TestApp(tempDir() . '/app', PROVIDERS, ['shop' => ['vat' => 0]], ['sale_prices' => Prices::class], files: __DIR__ . '/app');
 
 
 // -- 1. In the process of the suite ------------------------------
@@ -66,8 +67,57 @@ test('app() is the real App, whose cfg has the baselines of the packages, then t
 	$cfg = $app->cfg;
 
 	check($app::class === App::class && \str_ends_with(\strtr((string)new \ReflectionClass($app)->getFileName(), '\\', '/'), '/kernel/src/App.php'), 'Not the App of citomni/kernel');
-	check([$cfg->shop->open, $cfg->shop->currency, $cfg->shop->vat, $cfg->locale->language, $cfg->http->trust_proxy] === [true, 'EUR', 0, 'en', false], 'Wrong cfg: ' . \json_encode([$cfg->shop->toArray(), $cfg->locale->language, $cfg->http->trust_proxy]));
+	check([$cfg->shop->open, $cfg->shop->currency, $cfg->shop->stock, $cfg->shop->vat, $cfg->locale->language, $cfg->http->trust_proxy] === [true, 'EUR', 4, 0, 'en', false], 'Wrong cfg: ' . \json_encode([$cfg->shop->toArray(), $cfg->locale->language, $cfg->http->trust_proxy]));
 	check($testApp->app() !== $app, 'Two calls return the same App');
+});
+
+test('app() gives cfg and services to one App, on top of what the suite has given all of them', function () use ($testApp): void {
+	$cfg = $testApp->app(['shop' => ['vat' => 50]])->cfg->shop;
+	check([$cfg->vat, $cfg->stock, $cfg->currency, $cfg->open] === [50, 4, 'EUR', true], 'Wrong cfg: ' . \json_encode($cfg->toArray()));
+
+	// A service of the package, one in a file of the suite and one that the suite gives itself.
+	$ids = ['prices', 'list_prices', 'sale_prices'];
+	$prices = static fn(App $app): array => \array_map(static fn(string $id): int => $app->{$id}->of('chair'), $ids);
+
+	foreach ($ids as $i => $id) {
+		$got = $prices($testApp->app(services: [$id => ['class' => PricesDouble::class, 'options' => ['price' => 3]]]));
+		check($got === \array_replace([100, 100, 100], [$i => 3]), 'With a double for ' . $id . ': ' . \json_encode($got));
+	}
+
+	$next = $testApp->app();
+	check($next->cfg->shop->vat === 0 && $prices($next) === [100, 100, 100], 'The next App got them too: ' . \json_encode([$next->cfg->shop->vat, $prices($next)]));
+});
+
+test('A config file of the suite is evaluated in the app, so it can use CITOMNI_APP_PATH and __DIR__', function () use ($testApp): void {
+	foreach (['Every App' => $testApp->app(), 'One App' => $testApp->app(['shop' => ['vat' => 50]])] as $name => $app) {
+		$shop = $app->cfg->shop;
+
+		check($shop->receipts === $testApp->root . '/var/receipts', $name . ': CITOMNI_APP_PATH led to ' . $shop->receipts);
+		check($shop->root === \realpath($testApp->root), $name . ': __DIR__ led to ' . $shop->root);
+	}
+});
+
+test('app() refuses cfg and services for one App while a compiled cache of the app would hide them', function () use ($testApp): void {
+	$app = $testApp->app();
+
+	foreach (['cfg', 'services'] as $cache) {
+		$app->warmCache();
+		// One of the two files is enough to hide its part.
+		\unlink($testApp->root . '/var/cache/' . ($cache === 'cfg' ? 'services' : 'cfg') . '.http.php');
+
+		try {
+			$testApp->app(['shop' => ['vat' => 50]], ['prices' => PricesDouble::class]);
+			$refused = '';
+		} catch (\LogicException $e) {
+			$refused = $e->getMessage();
+		} finally {
+			$app->clearCache();
+		}
+
+		check(\str_contains($refused, 'var/cache/' . $cache . '.http.php'), 'With a cache of the ' . $cache . ': ' . \json_encode($refused));
+	}
+
+	check($testApp->app(['shop' => ['vat' => 50]])->cfg->shop->vat === 50, 'Still refused after clearCache()');
 });
 
 test('A template finds the templates, the texts and the icons of the packages, and the templates of the app', function () use ($testApp): void {

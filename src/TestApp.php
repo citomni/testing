@@ -45,6 +45,18 @@ class TestApp {
 	/** What an app finds below the vendor/ of its root, and not beside the classes of a package. */
 	private const array VENDOR_FILES = ['assets/icons', 'language', 'templates'];
 
+	/** Config file for the cfg of the suite: The last one that App reads for HTTP in dev, so that no file of the suite wins over it. */
+	private const string CFG_FILE = 'citomni_http_cfg.dev.php';
+
+	/** Config file for the services of the suite: The last one that App reads for HTTP, for the same reason. */
+	private const string SERVICES_FILE = 'services_http.php';
+
+	/** Start of the name that such a file of the suite gets, because TestApp writes one with the name it had. */
+	private const string MOVED = 'files.';
+
+	/** Number of config directories that app() has written for single Apps. */
+	private int $configs = 0;
+
 
 	/**
 	 * Build the application root.
@@ -53,9 +65,11 @@ class TestApp {
 	 * - Copies the templates, the language files and the icons of citomni/http and of the package
 	 *   of each provider from where its Registry is loaded, so they are of the same version as the
 	 *   classes.
-	 * - Writes the cfg and the database as the overlay of the environment, so both win over a
-	 *   config/citomni_cfg.php in $files.
-	 * - Writes the providers, and the services when there are any, in place of those in $files.
+	 * - $cfg and $services win over every config file in $files, whose other keys and services stay.
+	 *   The database wins over $cfg.
+	 * - A config file in $files is evaluated when an App reads its config and not before, so it can
+	 *   use CITOMNI_APP_PATH and __DIR__ like in every app.
+	 * - Writes the providers in place of those in $files.
 	 *
 	 * @param  string  $root  Directory for the app, which does not exist yet or is empty; the caller removes it.
 	 * @param  list<class-string>  $providers  Registry classes, in the order of a config/providers.php.
@@ -65,13 +79,22 @@ class TestApp {
 	 * @param  string|null  $files  Directory with further files of the app, such as config/ and templates/, which is copied to the root.
 	 * @throws \RuntimeException  When the class of a provider belongs to no package.
 	 */
-	public function __construct(public readonly string $root, array $providers, array $cfg = [], array $services = [], ?TestDatabase $database = null, ?string $files = null) {
+	public function __construct(public readonly string $root, array $providers, private readonly array $cfg = [], private readonly array $services = [], private readonly ?TestDatabase $database = null, ?string $files = null) {
 		foreach (['config', 'public', 'var'] as $directory) {
 			\mkdir($root . '/' . $directory, 0700, true);
 		}
 
 		if ($files !== null) {
 			self::copy($files, $root);
+		}
+
+		// writeConfig() takes the names of these two, and its files read the moved ones.
+		foreach ([self::CFG_FILE, self::SERVICES_FILE] as $file) {
+			if (\is_file($root . '/config/' . $file)) {
+				\rename($root . '/config/' . $file, $root . '/config/' . self::MOVED . $file);
+			} else {
+				$this->write('config/' . self::MOVED . $file, []);
+			}
 		}
 
 		foreach ([Registry::class, ...$providers] as $registry) {
@@ -85,11 +108,7 @@ class TestApp {
 		}
 
 		$this->write('config/providers.php', $providers);
-		$this->write('config/citomni_cfg.dev.php', $database === null ? $cfg : Arr::mergeAssocLastWins($cfg, $database->cfg()));
-
-		if ($services !== []) {
-			$this->write('config/services.php', $services);
-		}
+		$this->writeConfig('config', $cfg, $services);
 
 		if ($database !== null) {
 			\mkdir($root . '/var/secrets', 0700);
@@ -105,16 +124,28 @@ class TestApp {
 	/**
 	 * Create the App in the process of the suite, for HTTP.
 	 *
+	 * A case that is about a cfg value, or that needs a double of its own, gives them here. What
+	 * every case needs belongs in the constructor.
+	 *
 	 * Behavior:
 	 * - Returns a new App for every call, with services of its own.
+	 * - $cfg and $services win over those of the constructor, and are for this App alone: Neither
+	 *   another App nor the served app gets them.
+	 * - The db service keeps the database of the constructor, whatever $cfg says.
 	 * - Defines CITOMNI_APP_PATH and CITOMNI_ENVIRONMENT.
 	 * - Installs no error handler and sets no timezone, which the Kernel of citomni/http does for a
 	 *   request.
 	 *
+	 * Notes:
+	 * - Warm no cache through an App with $cfg or $services of its own: The compiled caches are those
+	 *   of the whole app.
+	 *
+	 * @param  array<string,mixed>  $cfg  Cfg of this App.
+	 * @param  array<string,string|array{class:class-string,options?:array<string,mixed>}>  $services  Services of this App. Their options are written to disk.
 	 * @return App
-	 * @throws \LogicException  When the process already runs another app or environment.
+	 * @throws \LogicException  When the process already runs another app or environment, or when $cfg or $services is given and the app has a compiled cache, which would hide them.
 	 */
-	public function app(): App {
+	public function app(array $cfg = [], array $services = []): App {
 		foreach (['CITOMNI_APP_PATH' => $this->root, 'CITOMNI_ENVIRONMENT' => 'dev'] as $name => $value) {
 			if (!\defined($name)) {
 				\define($name, $value);
@@ -123,7 +154,24 @@ class TestApp {
 			}
 		}
 
-		return new App($this->root . '/config', Mode::HTTP);
+		if ($cfg === [] && $services === []) {
+			return new App($this->root . '/config', Mode::HTTP);
+		}
+
+		// App takes a compiled cache from the root, whatever its config directory says.
+		foreach (['cfg', 'services'] as $cache) {
+			if (\is_file($this->root . '/var/cache/' . $cache . '.http.php')) {
+				throw new \LogicException('var/cache/' . $cache . '.http.php would hide the cfg and the services of a single App. Remove it with App::clearCache() first.');
+			}
+		}
+
+		// A directory of its own, so that the served app keeps its config, and OPcache never sees a
+		// config file change. It is beside config/, for a config file that uses __DIR__.
+		$config = 'config-' . ++$this->configs;
+		self::copy($this->root . '/config', $this->root . '/' . $config);
+		$this->writeConfig($config, Arr::mergeAssocLastWins($this->cfg, $cfg), $services + $this->services);
+
+		return new App($this->root . '/' . $config, Mode::HTTP);
 	}
 
 
@@ -225,6 +273,39 @@ class TestApp {
 			$source = $from . '/' . $name;
 			\is_dir($source) ? self::copy($source, $to . '/' . $name) : \copy($source, $to . '/' . $name);
 		}
+	}
+
+
+	/**
+	 * Write the cfg, with the database, and the services to a config directory, on top of the files
+	 * of the suite that the constructor has moved.
+	 *
+	 * @param  string  $config  Relative to the root.
+	 * @param  array<string,mixed>  $cfg
+	 * @param  array<string,string|array{class:class-string,options?:array<string,mixed>}>  $services
+	 * @return void
+	 */
+	private function writeConfig(string $config, array $cfg, array $services): void {
+		if ($this->database !== null) {
+			// Last, so that no cfg leads the db service to another database.
+			$cfg = Arr::mergeAssocLastWins($cfg, $this->database->cfg());
+		}
+
+		// The written files merge, in the way that App merges two files of the kind. A file of the
+		// suite is PHP that may use what only a running app has, so it cannot be evaluated here.
+		\file_put_contents($this->root . '/' . $config . '/' . self::CFG_FILE, \sprintf(<<<'PHP'
+			<?php
+			use CitOmni\Kernel\Arr;
+
+			return Arr::mergeAssocLastWins(Arr::normalizeConfig(require __DIR__ . '/%s'), %s);
+
+			PHP, self::MOVED . self::CFG_FILE, \var_export($cfg, true)));
+
+		\file_put_contents($this->root . '/' . $config . '/' . self::SERVICES_FILE, \sprintf(<<<'PHP'
+			<?php
+			return %s + (require __DIR__ . '/%s');
+
+			PHP, \var_export($services, true), self::MOVED . self::SERVICES_FILE));
 	}
 
 
