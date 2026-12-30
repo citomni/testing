@@ -20,10 +20,10 @@ How a suite is written, how it reports and when it fails is in the [CitOmni test
 
 ## Requirements
 
-- PHP 8.5+
-- For `Chromium` and `Page`: Chrome, Chromium or Edge
-- For `TestApp`: citomni/kernel and citomni/http, loaded by the autoloader of the suite
+- PHP, in the version that `composer.json` requires
+- For `TestApp`: citomni/kernel and citomni/http, loaded by the autoloader of the suite, and citomni/infrastructure when the app has a database. `composer.json` names the releases that are too old, under `conflict`.
 - For `TestDatabase`: ext-mysqli and a local MySQL or MariaDB server with the user [`citomni_test`](#the-user-of-the-test-databases)
+- For `Chromium` and `Page`: Chrome, Chromium or Edge
 
 ---
 
@@ -45,6 +45,64 @@ A suite that uses the tools fails without them. It is not skipped, because the t
 
 ---
 
+## Quick start
+
+A suite is a PHP script that calls the tools it needs. This one makes an app of citomni/http alone, serves it and sends it a request. In an app, it is `tests/ping/run.php`:
+
+```php
+<?php
+declare(strict_types=1);
+
+namespace App\Tests;
+
+use CitOmni\Testing\TempDir;
+use CitOmni\Testing\TestApp;
+
+if (\PHP_SAPI !== 'cli') {
+	throw new \RuntimeException('CLI only.');
+}
+
+\set_error_handler(static function (int $errno, string $errstr, string $errfile, int $errline): bool {
+	if ((\error_reporting() & $errno) === 0) {
+		return false;
+	}
+
+	throw new \ErrorException($errstr, 0, $errno, $errfile, $errline);
+});
+
+require \dirname(__DIR__) . '/autoload.php';
+require \dirname(__DIR__) . '/Support/cases.php';
+
+// The server and the directory are gone when the suite ends, also when a check fails.
+$app = new TestApp(TempDir::create('app_ping') . '/app', []);
+$server = $app->serve(\dirname(__DIR__) . '/autoload.php');
+
+test('The app answers a ping and logs no error', function () use ($app, $server): void {
+	$response = $server->request('GET', '/_system/ping');
+	$errors = $app->errors();
+
+	check($errors === [], 'Logged: ' . \implode(' | ', $errors));
+	check(\str_starts_with($response['body'], 'OK '), 'Answered ' . $response['status'] . ': ' . $response['body']);
+});
+
+done();
+```
+
+The two files that it requires belong to the app: `tests/autoload.php` loads the classes, and `tests/Support/cases.php` has `test()`, `check()` and `done()`. Take [`autoload.php`](https://github.com/citomni/demo-app/blob/main/tests/autoload.php), [`Support/cases.php`](https://github.com/citomni/demo-app/blob/main/tests/Support/cases.php) and [`Support/CheckFailed.php`](https://github.com/citomni/demo-app/blob/main/tests/Support/CheckFailed.php) from citomni/demo-app, and list the packages of the app in the first one. Then run the suite:
+
+```bash
+php tests/ping/run.php
+```
+
+```text
+PASS The app answers a ping and logs no error
+1 passed, 0 failed
+```
+
+From here, the suite gives the app what the code under test needs: its packages, their cfg, a database, and routes and templates. [`article-controller/database.php`](https://github.com/citomni/demo-app/blob/main/tests/article-controller/database.php) in citomni/demo-app does so for a Controller of an app, and [`notice-management/run.php`](https://github.com/citomni/demo-provider/blob/main/tests/notice-management/run.php) in citomni/demo-provider for one of a package. A package takes the three files from citomni/demo-provider.
+
+---
+
 ## Runner
 
 The runner starts every suite of a repository in a PHP process of its own, passes its output on and adds up its totals. It needs no `App`, no cfg, no autoloader and no other package, so it also runs the suites of a broken kernel. A package hands its `tests/run.php` over to it:
@@ -63,7 +121,7 @@ require $runner;
 exit(\CitOmni\Testing\Runner::package(\dirname(__DIR__)));
 ```
 
-An app gets the file from citomni/kernel, which calls `Runner::app()`: the suites of the app first, and then those of the packages it has installed.
+An app gets the file from citomni/kernel, which calls `Runner::app()`: the suites of the app first, and then those of the packages it has installed. These are the packages of the vendor `citomni`, or of the vendors that the app lists in `tests/vendors.php`, as in `return ['acme', 'citomni'];`. `php tests/run.php app` runs the suites of the app alone, and `php tests/run.php <vendor>/<package>` those of one package, whatever its vendor.
 
 - `tests/<suite>/run.php` of every suite runs before `tests/<suite>/database.php` of every suite, each group in alphabetical order.
 - The last line has the totals, also when they are zero: `193 passed, 0 failed, 2 skipped`. The exit code is 0 when nothing failed and 1 otherwise.
@@ -97,7 +155,8 @@ $errors = $app->errors();                                       // What the serv
 ```
 
 - The providers are given in the order of a `config/providers.php`. citomni/http is always there, as in every app that answers requests.
-- The cfg of the suite wins over the files of the suite, and those over the baselines. `files` is a directory with what else the app has, such as `config/citomni_cfg.php`, `templates/` and `public/`.
+- The `App` is one for HTTP. It has nothing that a package registers for CLI alone, such as its Commands.
+- The cfg of the suite wins over the files of the suite, and those over the baselines. `files` is a directory with what else the app has, such as `config/citomni_cfg.php`, `config/citomni_http_routes.php`, `templates/` and `public/`.
 - A service is replaced through the service map, like in an app. The options of a double are written to disk, so they never hold a secret.
 - `app()` returns a new `App` for every call. A case that is about a cfg value, or that needs a double of its own, gives them to `app($cfg, $services)`: They are for that `App` alone, on top of those of the suite. It refuses them while the app has a compiled cache, which would hide them.
 - The baselines name no mail server and hold no password, so the app reaches no mailbox and no database that the suite has not given it. Outbound HTTP is not held back: Replace `curl` when the code under test uses it.
@@ -158,10 +217,11 @@ $response = $server->request('POST', '/items.json', ['Content-Type' => 'applicat
 $server->stop();
 ```
 
-- `$server->origin` is the address, such as `http://127.0.0.1:49152`.
+- `$server->origin` is the address, such as `http://127.0.0.1:49152`. The server speaks no HTTPS.
 - Every request is a new PHP request in the server's process, so only files survive between requests, as under PHP-FPM.
+- The server answers one request at a time. An app that sends a request to itself waits for it in vain.
 - The server runs on the PHP binary and the php.ini of the suite, plus the INI settings that the suite gives it. `HttpServer::phpCommand()` returns that command for other PHP processes of a suite, such as the workers of a race.
-- The output of the server goes to `server.log` in the app root. A server that does not start, and a request that gets no HTTP response, throw a `\RuntimeException` with the end of it.
+- The output of the server goes to `server.log` in the app root, and `logTail()` returns the end of it. That end is also in the `\RuntimeException` of a server that does not start, and of a request that gets no HTTP response within 15 seconds.
 - The server ends with `stop()`, or when the suite ends, also through an uncaught exception.
 
 ---
@@ -224,6 +284,7 @@ $page->type('#name', 'Ada');
 $page->press('Control+s');
 $page->arrive();                                       // The page that the save leads to has loaded.
 
+$address = $page->address();                           // Its path and query, as the address bar shows them.
 $messages = $page->texts('.message');                  // What the page shows, without hidden elements.
 $value = $page->js('return dom.one(args[0]).value;', '#name');
 $problems = $page->problems();                         // Scripts that failed, and dialogs that nobody answered.
@@ -233,11 +294,12 @@ $page->close();
 
 - `click()`, `doubleClick()`, `clickAt()`, `pointAt()`, `tap()`, `type()` and `press()` send real input events, so focus, user activation and default actions are the browser's own. An element that the page does not show cannot be clicked.
 - `click()`, `doubleClick()` and `tap()` wait until a click hits the element, as after something that covered it for a moment. When it does not within 5 seconds, they say what the click hits instead. To click whatever is there, use `clickAt()`.
+- `press()` knows the keys `Delete`, `Enter`, `Escape`, `Space`, `Tab` and `s`, also after `Control+` or `Shift+`. Another key goes through `send()`, with `Input.dispatchKeyEvent`.
 - `choose()` chooses an option of a select element, and `attach()` chooses files.
-- `goto()`, `reload()` and `travel()` load a page, and `travel()` says whether the browser had kept it in its back/forward cache. `clickAndAnswer()` and `gotoAndLeave()` answer the browser's question whether to leave a page.
+- `goto()`, `reload()` and `travel()` load a page, and `travel()` says whether the browser had kept it in its back/forward cache. `depart()` is a `travel()` that does not wait for the page to load. `clickAndAnswer()` and `gotoAndLeave()` answer the browser's question whether to leave a page.
 - `until()` waits for a state, and `settle()` gives something that must not happen the time to happen.
 - `js()` runs the body of a function with two parameters. `args` has the further arguments, and `dom` the helpers of [`src/Page.js`](src/Page.js): `one()`, `all()`, `shown()`, `text()` and `set()`.
-- The settings of a page are its size, color scheme and reduced motion, a touch screen, and a browser without scripts or without native dialogs.
+- The settings of a page are its size, color scheme and reduced motion, a touch screen, and a browser without scripts or without native dialogs. `resize()` and `media()` change the first three while the page is open.
 - A missing element, a script error and a timeout throw a `\RuntimeException` that says what the page shows or which dialog holds it back. `send()`, `events()`, `awaitEvent()` and `nodes()` reach the DevTools protocol for the rest.
 
 ---
@@ -256,14 +318,36 @@ The directory is removed with `TempDir::remove()`, or when the suite ends, after
 
 ---
 
-## Tests
+## Troubleshooting
+
+Most messages of the tools say what is wrong. These symptoms have a cause elsewhere:
+
+| Symptom | What to check |
+|---|---|
+| `Class "CitOmni\..." not found`, or `does not exist` | The autoloader of the suite has no line for the package, or the package is not where the line says. [Installation](#installation) shows the line of citomni/testing. A `TestApp` also needs those of citomni/http and citomni/kernel. |
+| `Unknown app component: app->db`, or another service | The Registry with that service is not among the providers of the `TestApp`. Only that of citomni/http is always there. |
+| A served app answers 404, or `Template '...@app' not found` | A `TestApp` has the routes and the templates of its packages, and those of an app only when `files` has them. |
+| `errors()` is empty, but the answer is not the page | The app failed before its error handler was in place, such as on a class that the file given to `serve()` does not load. PHP's message is in the answer or in `server.log`, as `display_errors` and `log_errors` in php.ini say. With `display_errors` on, the status is 200, so check what a page holds and not its status alone. |
+| `No HTTP response.` | The app took more than 15 seconds, such as by waiting for a request to itself, or it ended the process of the server. |
+| `Cannot connect to the test server as citomni_test@127.0.0.1:3306` | The server is down, [the user](#the-user-of-the-test-databases) does not exist, or `CITOMNI_TEST_PASSWORD` does not hold its password in this process. A terminal from before the variable was set does not have it. |
+| `Access denied for user 'citomni_test'@'127.0.0.1' to database '...'` | The user exists, but without the `GRANT` for [the test databases](#the-user-of-the-test-databases). |
+| `Cannot drop citomni_test_..., which a transaction may still use` | A connection of the suite has a transaction open. That of an `App` stays open after the last use of the `App`, until `\gc_collect_cycles()` frees both, because the `App` and its `db` service refer to each other. |
+| `Cannot remove ...` on stderr when the suite ends | A process still uses a file in the directory, such as one that the suite has started itself and not ended. It fails no check. Remove the directory yourself. |
+
+[Troubleshooting](https://github.com/citomni/docs/blob/main/contribute/testing-guide.md#troubleshooting) in the testing guide is about every suite, such as one that ends without totals.
+
+---
+
+## Develop the package
+
+Run every suite in the package root; `composer test` does the same:
 
 ```bash
 php tests/run.php
 php tests/http-server/run.php    # one suite alone
 ```
 
-The suites of `TestApp` load citomni/http, citomni/infrastructure and citomni/kernel from the directory in `CITOMNI_TEST_VENDOR`, and are skipped without them. The others need no other package. The database suites need the server and the user that [TestDatabase](#testdatabase) describes, and fail without them.
+The suites of `TestApp` load citomni/http, citomni/infrastructure and citomni/kernel from the directory in `CITOMNI_TEST_VENDOR`, and are skipped without them. The others need no other package. The database suites need the server and the user that [TestDatabase](#testdatabase) describes, and those of `Chromium` and `Page` need [a browser](#where-it-looks-for-a-browser). Without them, they fail.
 
 | Suite | Covers |
 |---|---|
@@ -275,20 +359,24 @@ The suites of `TestApp` load citomni/http, citomni/infrastructure and citomni/ke
 | [`tests/page`](tests/page/README.md) | `Page`: what a user can do in a page and what the page says about it, in a real browser |
 | [`tests/temp-dir`](tests/temp-dir/README.md) | `TempDir`: what it removes, what it leaves alone, and the end of a suite |
 
+Code and documentation follow the [CitOmni Coding & Documentation Conventions](https://github.com/citomni/docs/blob/main/contribute/CONVENTIONS.md).
+
 ---
 
-## Coding conventions
+## Copyright
 
-See the [CitOmni Coding & Documentation Conventions](https://github.com/citomni/docs/blob/main/contribute/CONVENTIONS.md).
+© 2026-present Lars Grove Mortensen.
+
+The underlying **CitOmni Framework** is © 2012-present **Lars Grove Mortensen**, licensed under the MIT License.
+
+---
+
+## Trademark notice
+
+See [`TRADEMARKS.md`](./TRADEMARKS.md) for the CitOmni trademark notice applicable to this package.
 
 ---
 
 ## License
 
-citomni/testing is released under the MIT License.
-See [`LICENSE`](./LICENSE) and [`NOTICE`](./NOTICE).
-
-## Trademarks
-
-See [`TRADEMARKS.md`](./TRADEMARKS.md) for the CitOmni trademark notice
-applicable to this package.
+citomni/testing is released under the MIT License. See [`LICENSE`](./LICENSE) and [`NOTICE`](./NOTICE).

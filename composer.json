@@ -32,12 +32,17 @@
         "php": "^8.5"
     },
     "require-dev": {
-        "citomni/http": "^1.0",
-        "citomni/infrastructure": "^1.0"
+        "citomni/http": "^1.0.5.5",
+        "citomni/infrastructure": "^1.0.0.5"
     },
     "suggest": {
         "citomni/http": "TestApp makes an app that answers requests with it.",
+        "citomni/infrastructure": "Its db service uses the database that a suite gives to TestApp.",
         "ext-mysqli": "TestDatabase connects to the test server with it."
+    },
+    "conflict": {
+        "citomni/http": "<1.0.5.5",
+        "citomni/infrastructure": "<1.0.0.5"
     },
     "autoload": {
         "psr-4": {
