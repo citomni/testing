@@ -28,6 +28,8 @@ namespace CitOmni\Testing;
  *   caller names.
  * - Leave no browser running when the suite ends.
  * - Wait for nothing without a deadline. A protocol error, a script error or a timeout throws.
+ * - While a dialog is open in a page, let nothing but the answer to it through: End every other wait
+ *   there at once, with an exception that names the dialog.
  * - Work under any error handler of a suite, also one that throws on a silenced warning.
  *
  * Typical usage:
@@ -46,6 +48,12 @@ class Chromium {
 	/** GUID that RFC 6455 appends to the WebSocket key to form the accept value. */
 	private const string WEBSOCKET_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
+	/** Event that says that a dialog has opened in a page. */
+	private const string DIALOG_OPENING = 'Page.javascriptDialogOpening';
+
+	/** Command that answers a dialog. The browser carries it out itself, whatever the page does. */
+	private const string DIALOG_ANSWER = 'Page.handleJavaScriptDialog';
+
 	/** @var resource|null Browser process; null once closed. */
 	private $process;
 
@@ -55,6 +63,9 @@ class Chromium {
 	/** Received bytes not yet consumed as WebSocket frames. */
 	private string $buffer = '';
 
+	/** Payload so far of a message whose last fragment has not arrived; null between messages. */
+	private ?string $payload = null;
+
 	/** Id of the last command sent. */
 	private int $lastId = 0;
 
@@ -63,6 +74,9 @@ class Chromium {
 
 	/** @var array<string, array{context: string, frame: string, loader: string}> Open pages by session id: browser context, main frame, and loader of the current document. */
 	private array $pages = [];
+
+	/** @var array<string, array{type: string, message: string, text: string, fault: \RuntimeException|null}> Open dialogs by session id, whatever the suite has taken from the events: type, message, the text that a prompt opened with, and the exception that the dialog last ended a wait with. */
+	private array $dialogs = [];
 
 
 	/**
@@ -86,15 +100,23 @@ class Chromium {
 	 * - Uses the first browser that find() returns.
 	 * - Runs it headless with the profile in $dir/profile and its output in $dir/browser.log.
 	 * - Keeps certificate errors on, except for the key in $spkiHash.
+	 * - Gives the browser $flags after its own, so that a flag in both has the value of the suite.
 	 * - Registers close() as a shutdown function.
+	 *
+	 * Notes:
+	 * - Leave --remote-debugging-port and --user-data-dir out of $flags: The driver finds the browser
+	 *   through them.
+	 * - A flag of the driver without a value stays, such as --no-proxy-server, with which the browser
+	 *   ignores --proxy-server.
 	 *
 	 * @param string $dir Existing empty directory for the profile and the log; the caller removes it.
 	 * @param string|null $spkiHash Base64 SHA-256 of the SubjectPublicKeyInfo whose certificate errors are ignored, or null for none.
+	 * @param list<string> $flags Further command line flags of the browser, such as --force-color-profile=srgb.
 	 * @return static The connected browser.
 	 * @throws \RuntimeException When no browser is found, with the locations searched, or when it does not start, with the end of its output.
 	 * @see self::find()  Where and in which order it looks for a browser.
 	 */
-	public static function start(string $dir, ?string $spkiHash = null): static {
+	public static function start(string $dir, ?string $spkiHash = null, array $flags = []): static {
 		$executable = self::find($searched);
 
 		if ($executable === null) {
@@ -130,6 +152,8 @@ class Chromium {
 			$command[] = '--no-sandbox';
 		}
 
+		// Chrome takes the last value of a flag that it gets twice.
+		\array_push($command, ...$flags);
 		$command[] = 'about:blank';
 		// One handle for both outputs: On Windows, two handles on the file have a position each,
 		// and the outputs overwrite each other.
@@ -234,7 +258,7 @@ class Chromium {
 		}
 
 		$context = $this->pages[$session]['context'];
-		unset($this->pages[$session]);
+		unset($this->pages[$session], $this->dialogs[$session]);
 		$this->events = \array_values(\array_filter($this->events, static fn(array $event): bool => $event['sessionId'] !== $session));
 		$this->send('Target.disposeBrowserContext', ['browserContextId' => $context]);
 	}
@@ -246,7 +270,8 @@ class Chromium {
 	 * @param string $session Page session.
 	 * @param string $url URL.
 	 * @return void
-	 * @throws \RuntimeException When navigation fails or the document does not load in time.
+	 * @throws \RuntimeException When navigation fails, a dialog opens or the document does not load in time.
+	 * @see self::awaitDialog()  For a navigation that opens a dialog, in the page that it leaves or in the one that it loads.
 	 */
 	public function navigate(string $session, string $url): void {
 		$result = $this->send('Page.navigate', ['url' => $url], $session);
@@ -268,7 +293,7 @@ class Chromium {
 	 *
 	 * @param string $session Page session.
 	 * @return void
-	 * @throws \RuntimeException When no other document loads in time.
+	 * @throws \RuntimeException When a dialog opens or no other document loads in time.
 	 */
 	public function awaitNewDocument(string $session): void {
 		$current = $this->pages[$session]['loader'] ?? '';
@@ -286,7 +311,7 @@ class Chromium {
 	 * @param string $session Page session.
 	 * @param string $expression JavaScript expression.
 	 * @return mixed The value.
-	 * @throws \RuntimeException When the script throws, or the browser does not answer in time.
+	 * @throws \RuntimeException When the script throws, a dialog opens or the browser does not answer in time.
 	 */
 	public function evaluate(string $session, string $expression): mixed {
 		$result = $this->send('Runtime.evaluate', ['expression' => $expression, 'awaitPromise' => true, 'returnByValue' => true], $session);
@@ -308,7 +333,7 @@ class Chromium {
 	 * @param string $selector CSS selector of the field.
 	 * @param string $text Text to type.
 	 * @return void
-	 * @throws \RuntimeException When no element matches, or the browser does not answer in time.
+	 * @throws \RuntimeException When no element matches, a dialog opens or the browser does not answer in time.
 	 */
 	public function type(string $session, string $selector, string $text): void {
 		$this->evaluate($session, '(() => { const field = ' . self::query($selector) . '; field.focus(); field.select(); })()');
@@ -326,7 +351,8 @@ class Chromium {
 	 * @param string $session Page session.
 	 * @param string $selector CSS selector of the element.
 	 * @return void
-	 * @throws \RuntimeException When no element matches, or the browser does not answer in time.
+	 * @throws \RuntimeException When no element matches, a dialog opens or the browser does not answer in time.
+	 * @see self::awaitDialog()  For a click that opens a dialog.
 	 */
 	public function click(string $session, string $selector): void {
 		$point = $this->evaluate($session, '(() => { const element = ' . self::query($selector) . '; element.scrollIntoView({block: "center"}); '
@@ -335,6 +361,77 @@ class Chromium {
 		foreach (['mouseMoved', 'mousePressed', 'mouseReleased'] as $type) {
 			$this->send('Input.dispatchMouseEvent', ['type' => $type, 'x' => $point['x'], 'y' => $point['y'], 'button' => 'left', 'clickCount' => 1], $session);
 		}
+	}
+
+
+	/**
+	 * Wait until a dialog of the browser is open in a page, and return it.
+	 *
+	 * A dialog holds its page back until it is answered, and with it the command that opened it.
+	 * What opens the dialog, such as a click or a navigation, therefore goes in $action, which ends
+	 * where the dialog opens. After answerDialog(), the page goes on.
+	 *
+	 * Behavior:
+	 * - Returns a dialog that is open already, such as one that has ended an earlier wait.
+	 * - Passes on what $action throws, unless a dialog of this page is the reason and none was open
+	 *   before. So an action that an unanswered dialog holds back fails.
+	 *
+	 * Typical usage:
+	 *   $dialog = $browser->awaitDialog($page, fn() => $browser->click($page, '#delete'));
+	 *   $browser->answerDialog($page, true);
+	 *
+	 * @param string $session Page session.
+	 * @param (\Closure(): mixed)|null $action What opens the dialog, or null when it is open or opens by itself.
+	 * @param float $timeout Seconds to wait for the dialog after $action.
+	 * @return array{type: string, message: string} Type, which is alert, beforeunload, confirm or prompt, and message, which is empty for beforeunload.
+	 * @throws \RuntimeException When no dialog opens in time.
+	 */
+	public function awaitDialog(string $session, ?\Closure $action = null, float $timeout = self::TIMEOUT): array {
+		$open = isset($this->dialogs[$session]);
+
+		try {
+			if ($action !== null) {
+				$action();
+			}
+		} catch (\RuntimeException $e) {
+			// Only the exception of a dialog that the action has opened: One that was open before has
+			// kept the action from doing its work, and a failed check in the action must not get lost
+			// because a dialog is open as well.
+			if ($open || $e !== ($this->dialogs[$session]['fault'] ?? null)) {
+				throw $e;
+			}
+		}
+
+		$deadline = \hrtime(true) + (int)($timeout * 1e9);
+
+		while (!isset($this->dialogs[$session])) {
+			$this->queue($this->receive($deadline, 'a dialog'));
+		}
+
+		// The suite gets the dialog here, so its event is not left for takeEvents() as well.
+		$this->takeEvents(self::DIALOG_OPENING, $session);
+
+		return ['type' => $this->dialogs[$session]['type'], 'message' => $this->dialogs[$session]['message']];
+	}
+
+
+	/**
+	 * Answer the dialog that is open in a page, as a user does with its buttons.
+	 *
+	 * Behavior:
+	 * - Returns when the dialog is closed, and waits for nothing that the page does next: Another
+	 *   dialog is for awaitDialog(), and the document of a navigation that the dialog has ended for
+	 *   awaitNewDocument().
+	 *
+	 * @param string $session Page session.
+	 * @param bool $accept True for OK or Leave, false for Cancel or Stay; an alert closes either way.
+	 * @param string|null $text Text for a prompt that is accepted, or null for the one that it opened with.
+	 * @return void
+	 * @throws \RuntimeException When no dialog is open, or the browser does not answer in time.
+	 */
+	public function answerDialog(string $session, bool $accept, ?string $text = null): void {
+		// Without a text, a prompt would return an empty one, and not what its field shows.
+		$this->send(self::DIALOG_ANSWER, ['accept' => $accept, 'promptText' => $text ?? $this->dialogs[$session]['text'] ?? ''], $session);
 	}
 
 
@@ -347,19 +444,25 @@ class Chromium {
 	 *
 	 * Behavior:
 	 * - Queues the events that arrive before the result, for waitFor() and takeEvents().
+	 * - While a dialog is open in the page, throws at once instead of sending the command, and stops
+	 *   waiting for the result as soon as one opens. Only Page.handleJavaScriptDialog, which answers
+	 *   the dialog, goes through.
 	 *
 	 * @param string $method Command, such as Page.navigate.
 	 * @param array<string, mixed> $params Command parameters.
 	 * @param string|null $session Page session, or null for the browser.
 	 * @param float $timeout Seconds to wait for the result.
 	 * @return array<string, mixed> The result.
-	 * @throws \RuntimeException When the browser returns an error, closes the connection or does not answer in time.
+	 * @throws \RuntimeException When the browser returns an error, closes the connection or does not answer in time, or when a dialog holds the page back; the message names the dialog.
 	 */
 	public function send(string $method, array $params = [], ?string $session = null, float $timeout = self::TIMEOUT): array {
 		if ($this->socket === null) {
 			throw new \RuntimeException('The browser is closed.');
 		}
 
+		// A dialog does not hold back its own answer.
+		$page = $method === self::DIALOG_ANSWER ? null : $session;
+		$this->checkDialog($page, $method);
 		$id = ++$this->lastId;
 		$message = ['id' => $id, 'method' => $method, 'params' => $params === [] ? new \stdClass() : $params];
 
@@ -371,7 +474,7 @@ class Chromium {
 		$deadline = \hrtime(true) + (int)($timeout * 1e9);
 
 		while (true) {
-			$received = $this->readMessage($deadline, $method);
+			$received = $this->receive($deadline, $method);
 
 			if (($received['id'] ?? null) === $id) {
 				if (isset($received['error'])) {
@@ -382,6 +485,7 @@ class Chromium {
 			}
 
 			$this->queue($received);
+			$this->checkDialog($page, $method);
 		}
 	}
 
@@ -390,15 +494,16 @@ class Chromium {
 	 * Wait for an event and return its parameters.
 	 *
 	 * Behavior:
-	 * - Takes the oldest queued match first; otherwise reads until a match arrives, queuing every
-	 *   other event.
+	 * - Takes the oldest queued match first, also while a dialog is open, because it has arrived;
+	 *   otherwise reads until a match arrives, queuing every other event.
+	 * - Waits for no event while a dialog is open in the page: Throws at once, as send() does.
 	 *
 	 * @param string $method Event, such as Page.lifecycleEvent.
 	 * @param string|null $session Page session, or null for the browser.
 	 * @param float $timeout Seconds to wait.
 	 * @param (\Closure(array<string, mixed>): bool)|null $match Tells from the parameters whether an event matches; null matches every event of the kind.
 	 * @return array<string, mixed> Event parameters.
-	 * @throws \RuntimeException When the event does not arrive in time or the connection closes.
+	 * @throws \RuntimeException When the event does not arrive in time or the connection closes, or when a dialog holds the page back; the message names the dialog.
 	 */
 	public function waitFor(string $method, ?string $session, float $timeout = self::TIMEOUT, ?\Closure $match = null): array {
 		foreach ($this->events as $i => $event) {
@@ -409,16 +514,18 @@ class Chromium {
 			}
 		}
 
+		$this->checkDialog($session, $method);
 		$deadline = \hrtime(true) + (int)($timeout * 1e9);
 
 		while (true) {
-			$received = $this->readMessage($deadline, $method);
+			$received = $this->receive($deadline, $method);
 
 			if (($received['method'] ?? null) === $method && ($received['sessionId'] ?? null) === $session && ($match === null || $match($received['params'] ?? []))) {
 				return $received['params'] ?? [];
 			}
 
 			$this->queue($received);
+			$this->checkDialog($session, $method);
 		}
 	}
 
@@ -607,7 +714,7 @@ class Chromium {
 	 * @param string $session Page session.
 	 * @param \Closure(string): bool $wanted Tells from a loader id whether the document is the one awaited.
 	 * @return void
-	 * @throws \RuntimeException When the page is not open or the document does not load in time.
+	 * @throws \RuntimeException When the page is not open, a dialog opens or the document does not load in time.
 	 */
 	private function awaitLoad(string $session, \Closure $wanted): void {
 		$frame = $this->pages[$session]['frame'] ?? throw new \RuntimeException('No open page has session ' . $session . '.');
@@ -647,10 +754,53 @@ class Chromium {
 
 
 	/**
+	 * End a wait in a page while a dialog is open there.
+	 *
+	 * @param string|null $session Page session, or null for the browser, which no dialog holds back.
+	 * @param string $awaited What the caller waits for, for the message.
+	 * @return void
+	 * @throws \RuntimeException When a dialog is open; the message names it.
+	 */
+	private function checkDialog(?string $session, string $awaited): void {
+		if ($session === null || !isset($this->dialogs[$session])) {
+			return;
+		}
+
+		['type' => $type, 'message' => $message] = $this->dialogs[$session];
+		$this->dialogs[$session]['fault'] = new \RuntimeException($awaited . ' is held back. The browser has opened a dialog: ' . $type . ($message === '' ? '' : ': ' . $message));
+
+		throw $this->dialogs[$session]['fault'];
+	}
+
+
+	/**
+	 * Read one DevTools message, and note the dialog that it opens or closes.
+	 *
+	 * @param int $deadline hrtime() in nanoseconds after which waiting fails.
+	 * @param string $awaited What the caller waits for, for the timeout message.
+	 * @return array<string, mixed> Decoded message.
+	 * @throws \RuntimeException When the browser closes the connection or nothing arrives in time.
+	 */
+	private function receive(int $deadline, string $awaited): array {
+		$message = $this->readMessage($deadline, $awaited);
+		$method = $message['method'] ?? null;
+
+		if ($method === self::DIALOG_OPENING) {
+			$this->dialogs[$message['sessionId']] = ['type' => $message['params']['type'], 'message' => $message['params']['message'], 'text' => $message['params']['defaultPrompt'] ?? '', 'fault' => null];
+		} elseif ($method === 'Page.javascriptDialogClosed') {
+			unset($this->dialogs[$message['sessionId']]);
+		}
+
+		return $message;
+	}
+
+
+	/**
 	 * Read one complete WebSocket message and decode its JSON.
 	 *
 	 * Behavior:
 	 * - Answers pings and joins fragmented messages.
+	 * - Loses nothing when the deadline passes within a message: The next call goes on with it.
 	 *
 	 * @param int $deadline hrtime() in nanoseconds after which waiting fails.
 	 * @param string $awaited What the caller waits for, for the timeout message.
@@ -658,9 +808,6 @@ class Chromium {
 	 * @throws \RuntimeException When the browser closes the connection or nothing arrives in time.
 	 */
 	private function readMessage(int $deadline, string $awaited): array {
-		$payload = '';
-		$started = false;
-
 		while (true) {
 			[$final, $opcode, $data] = $this->readFrame($deadline, $awaited);
 
@@ -678,13 +825,15 @@ class Chromium {
 			}
 
 			if ($opcode === 1 || $opcode === 2) {
-				$payload = $data;
-				$started = true;
-			} elseif ($opcode === 0 && $started) {
-				$payload .= $data;
+				$this->payload = $data;
+			} elseif ($opcode === 0 && $this->payload !== null) {
+				$this->payload .= $data;
 			}
 
-			if ($final && $started) {
+			if ($final && $this->payload !== null) {
+				$payload = $this->payload;
+				$this->payload = null;
+
 				return \json_decode($payload, true, 512, \JSON_THROW_ON_ERROR);
 			}
 		}
@@ -694,29 +843,42 @@ class Chromium {
 	/**
 	 * Read one WebSocket frame.
 	 *
+	 * Behavior:
+	 * - Leaves the received bytes where they are when the deadline passes within the frame.
+	 *
 	 * @param int $deadline hrtime() in nanoseconds after which waiting fails.
 	 * @param string $awaited What the caller waits for, for the timeout message.
 	 * @return array{0: bool, 1: int, 2: string} FIN flag, opcode and unmasked payload.
 	 * @throws \RuntimeException When the connection closes or the frame does not arrive in time.
 	 */
 	private function readFrame(int $deadline, string $awaited): array {
-		$head = $this->take(2, $deadline, $awaited);
-		$first = \ord($head[0]);
-		$second = \ord($head[1]);
+		$this->need(2, $deadline, $awaited);
+		$first = \ord($this->buffer[0]);
+		$second = \ord($this->buffer[1]);
 		$length = $second & 0x7F;
+		$start = 2;
 
 		if ($length === 126) {
-			$length = \unpack('n', $this->take(2, $deadline, $awaited))[1];
+			$start = 4;
+			$this->need($start, $deadline, $awaited);
+			$length = \unpack('n', $this->buffer, 2)[1];
 		} elseif ($length === 127) {
-			$length = \unpack('J', $this->take(8, $deadline, $awaited))[1];
+			$start = 10;
+			$this->need($start, $deadline, $awaited);
+			$length = \unpack('J', $this->buffer, 2)[1];
 		}
 
-		$mask = ($second & 0x80) !== 0 ? $this->take(4, $deadline, $awaited) : null;
-		$data = $length > 0 ? $this->take($length, $deadline, $awaited) : '';
+		$masked = ($second & 0x80) !== 0;
+		$start += $masked ? 4 : 0;
+		$this->need($start + $length, $deadline, $awaited);
+		$data = \substr($this->buffer, $start, $length);
 
-		if ($mask !== null) {
-			$data ^= \substr(\str_repeat($mask, \intdiv($length + 3, 4)), 0, $length);
+		if ($masked) {
+			$data ^= \substr(\str_repeat(\substr($this->buffer, $start - 4, 4), \intdiv($length + 3, 4)), 0, $length);
 		}
+
+		// Not before the whole frame is there, or the next read would take a payload for a head.
+		$this->buffer = \substr($this->buffer, $start + $length);
 
 		return [($first & 0x80) !== 0, $first & 0x0F, $data];
 	}
@@ -767,23 +929,18 @@ class Chromium {
 
 
 	/**
-	 * Take bytes from the received data, reading more as needed.
+	 * Read until the buffer holds a number of bytes. Takes none of them.
 	 *
 	 * @param int $length Number of bytes.
 	 * @param int $deadline hrtime() in nanoseconds after which waiting fails.
 	 * @param string $awaited What the caller waits for, for the timeout message.
-	 * @return string Exactly $length bytes.
+	 * @return void
 	 * @throws \RuntimeException When the connection closes or the bytes do not arrive in time.
 	 */
-	private function take(int $length, int $deadline, string $awaited): string {
+	private function need(int $length, int $deadline, string $awaited): void {
 		while (\strlen($this->buffer) < $length) {
 			$this->fill($deadline, $awaited);
 		}
-
-		$bytes = \substr($this->buffer, 0, $length);
-		$this->buffer = (string)\substr($this->buffer, $length);
-
-		return $bytes;
 	}
 
 

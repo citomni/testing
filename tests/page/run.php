@@ -270,10 +270,44 @@ test('The question whether to leave a page is answered, and it is a fault when t
 	$page->gotoAndLeave('/items');
 	same([[], '/items'], [$page->problems(), $page->address()], 'After gotoAndLeave()');
 	throws('The browser did not ask before it left the page.', fn() => $page->clickAndAnswer('#link', true));
+	throws('No element matches #none', fn() => $page->clickAndAnswer('#none', true));
+	$page->js('dom.one("#low").onclick = () => { confirm("Sure?"); };');
+	throws('The browser did not ask before it left the page. It has opened another dialog: confirm: Sure?', fn() => $page->clickAndAnswer('#low', true));
 }));
 
 
-// -- 4. Settings -------------------------------------------------
+// -- 4. Dialogs of the browser -----------------------------------
+
+test('awaitDialog() returns the dialog that a click, a key or a page opens, and answerDialog() answers it', $inPage(function (Page $page): void {
+	$page->goto('/items');
+	$page->js('dom.one("#low").onclick = () => { window.answer = prompt("Name?", "Ada"); };');
+	$answer = static fn(): mixed => $page->js('return window.answer;');
+
+	same(['type' => 'prompt', 'message' => 'Name?'], $page->awaitDialog(fn() => $page->click('#low')), 'Dialog of a click');
+	$page->answerDialog(true, 'Grace');
+	same('Grace', $answer(), 'Answer with a text');
+	$page->awaitDialog(fn() => $page->press('Enter'));
+	$page->answerDialog(true);
+	same('Ada', $answer(), 'Answer without a text, after a key');
+	same(['type' => 'alert', 'message' => 'Look out'], $page->awaitDialog(fn() => $page->goto('/alert')), 'Dialog of a page');
+	$page->answerDialog(true);
+	same([[], '/alert'], [$page->problems(), $page->address()], 'Problems and address afterwards');
+}));
+
+test('A dialog that the suite does not expect holds the page back until it is answered, also after problems() has named it', $inPage(function (Page $page): void {
+	$page->goto('/items');
+	$page->js('dom.one("#low").onclick = () => { confirm("Sure?"); };');
+
+	throws('is held back. The browser has opened a dialog: confirm: Sure?', fn() => $page->click('#low'));
+	same([['The browser has opened a dialog: confirm: Sure?'], []], [$page->problems(), $page->problems()], 'Problems');
+	throws('is held back. The browser has opened a dialog: confirm: Sure?', fn() => $page->address());
+	same(['type' => 'confirm', 'message' => 'Sure?'], $page->awaitDialog(), 'Dialog');
+	$page->answerDialog(false);
+	same('/items', $page->address(), 'Address');
+}));
+
+
+// -- 5. Settings -------------------------------------------------
 
 test('A page has the viewport and the preferences that it is given, and both can change', $inPage(function (Page $page): void {
 	$page->goto('/items');

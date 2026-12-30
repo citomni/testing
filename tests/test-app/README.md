@@ -17,7 +17,7 @@ php tests/test-app/database.php
 Expected results:
 
 ```
-12 passed, 0 failed
+14 passed, 0 failed
 3 passed, 0 failed
 ```
 
@@ -27,7 +27,7 @@ Without the packages, each prints one `SKIP` line and ends with `0 passed, 0 fai
 
 `acme/shop` declares one of each thing that an app takes from a package: a service, cfg, a template layer, routes, a language file and a Controller. Its `composer.json` makes the folder a package for `TestApp`; it is never installed. `app/` holds the files that both entry points give to the app. Two of them, `citomni_http_cfg.dev.php` and `services_http.php`, are the ones that the kernel reads last.
 
-The served apps load their classes through `tests/autoload.php`, like the suite.
+The served apps load their classes through `tests/autoload.php`, like the suite. Two cases serve an app with an autoloader that loads nothing. One of them does so in `worker.php`, a process with a php.ini of its own, because a server gets the php.ini of the process that starts it.
 
 ## Checks
 
@@ -45,6 +45,8 @@ The served apps load their classes through `tests/autoload.php`, like the suite.
 | A service of the suite replaces that of a package, with its options | A double through the service map |
 | A file in public/ is sent as it is, and the server has the INI settings of the caller | A name with a space, and `memory_limit` |
 | errors() takes what the served app has logged, each once | A Controller that throws |
+| An app that fails before its error handler is in place answers 500, and server.log has the message, whatever php.ini says | A php.ini that shows errors, reports and logs none, and names another log |
+| A suite can turn display_errors on, and gets the message of such an app in the answer | The second argument of `serve()` over the settings of `serve()` itself |
 | The db service uses the database, in the process of the suite and in a web server | `database.php`: The database wins over the cfg and the files of the suite, whose other keys stay |
 | The cfg of one App does not lead its db service to another database | `database.php`: The database also wins over the cfg that `app()` gets |
 | No file of the app holds the password | `database.php`: Every file of the root, also those that the app has written |

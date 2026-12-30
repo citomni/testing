@@ -44,9 +44,6 @@ class Page {
 	/** Seconds that until() and the question before a page is left may take. */
 	private const float PATIENCE = 5.0;
 
-	/** Seconds after which a click that has not returned is held back by a dialog. */
-	private const float HELD_BACK = 0.5;
-
 	/** Microseconds in which something that must not happen would have happened. */
 	private const int SETTLE = 120_000;
 
@@ -133,7 +130,7 @@ class Page {
 		$helpers ??= (string)\file_get_contents(__DIR__ . '/Page.js');
 		$call = '((dom, args) => {' . $body . "\n})(window.citomniTestingDom ??= " . $helpers . ', ' . \json_encode($args, \JSON_THROW_ON_ERROR | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) . ')';
 
-		return $this->explain(fn(): mixed => $this->browser->evaluate($this->session, $call));
+		return $this->browser->evaluate($this->session, $call);
 	}
 
 
@@ -161,15 +158,16 @@ class Page {
 	/**
 	 * Take what went wrong in the page since the last call.
 	 *
-	 * @return list<string>  The error of each script that threw, and the type and the message of each dialog of the browser that nobody answered.
+	 * @return list<string>  The error of each script that threw, and the type and the message of each dialog of the browser that the suite has not taken with awaitDialog().
 	 */
 	public function problems(): array {
 		// The driver reads what the browser has sent only while it waits for an answer. The browser
 		// itself answers also when a dialog holds the page back.
 		$this->browser->send('Browser.getVersion');
 		$errors = \array_map(static fn(array $event): string => \strtok((string)($event['exceptionDetails']['exception']['description'] ?? $event['exceptionDetails']['text']), "\n"), $this->events('Runtime.exceptionThrown'));
+		$dialogs = \array_map(static fn(array $event): string => 'The browser has opened a dialog: ' . $event['type'] . ($event['message'] === '' ? '' : ': ' . $event['message']), $this->events('Page.javascriptDialogOpening'));
 
-		return [...$errors, ...\array_map(static fn(string $dialog): string => 'The browser has opened a dialog: ' . $dialog, $this->dialogs())];
+		return [...$errors, ...$dialogs];
 	}
 
 
@@ -244,10 +242,10 @@ class Page {
 	 *
 	 * @param  string  $path  Path and query, with a leading slash.
 	 * @return void
-	 * @throws \RuntimeException  When it does not load in time.
+	 * @throws \RuntimeException  When it does not load in time, or a dialog opens.
 	 */
 	public function goto(string $path): void {
-		$this->explain(fn() => $this->browser->navigate($this->session, $this->origin . $path));
+		$this->browser->navigate($this->session, $this->origin . $path);
 	}
 
 
@@ -255,10 +253,10 @@ class Page {
 	 * Wait until the page has loaded that a click or a key leads to.
 	 *
 	 * @return void
-	 * @throws \RuntimeException  When no other page loads in time.
+	 * @throws \RuntimeException  When no other page loads in time, or a dialog opens.
 	 */
 	public function arrive(): void {
-		$this->explain(fn() => $this->browser->awaitNewDocument($this->session));
+		$this->browser->awaitNewDocument($this->session);
 	}
 
 
@@ -303,7 +301,7 @@ class Page {
 		$history = $this->send('Page.getNavigationHistory');
 		$this->events('Page.frameNavigated');
 		$this->send('Page.navigateToHistoryEntry', ['entryId' => $history['entries'][$history['currentIndex'] + $steps]['id']]);
-		$event = $this->explain(fn(): array => $this->browser->waitFor('Page.frameNavigated', $this->session, self::PATIENCE, static fn(array $params): bool => !isset($params['frame']['parentId'])));
+		$event = $this->browser->waitFor('Page.frameNavigated', $this->session, self::PATIENCE, static fn(array $params): bool => !isset($params['frame']['parentId']));
 
 		return ($event['type'] ?? '') === 'BackForwardCacheRestore';
 	}
@@ -315,12 +313,11 @@ class Page {
 	 * @param  string  $selector
 	 * @param  bool  $leave  The answer. With true, waits for the next page.
 	 * @return void
-	 * @throws \RuntimeException  When the browser does not ask.
+	 * @throws \RuntimeException  When the browser does not ask, or the element cannot be clicked.
+	 * @see self::click()  When an element cannot be clicked.
 	 */
 	public function clickAndAnswer(string $selector, bool $leave): void {
-		$this->answer($leave, function () use ($selector): void {
-			$this->mouse($this->place($selector), timeout: self::HELD_BACK);
-		});
+		$this->leave($leave, fn(): array => $this->click($selector));
 	}
 
 
@@ -332,9 +329,7 @@ class Page {
 	 * @throws \RuntimeException  When the browser does not ask.
 	 */
 	public function gotoAndLeave(string $path): void {
-		$this->answer(true, function () use ($path): void {
-			$this->js('setTimeout(() => { location.href = args[0]; }, 0);', $path);
-		});
+		$this->leave(true, fn(): mixed => $this->js('setTimeout(() => { location.href = args[0]; }, 0);', $path));
 	}
 
 
@@ -347,7 +342,8 @@ class Page {
 	 *
 	 * @param  string  $selector
 	 * @return array{x:float,y:float}  The place in the viewport, for a clickAt() that follows.
-	 * @throws \RuntimeException  When the page does not show the element, or a click there hits something else for 5 seconds.
+	 * @throws \RuntimeException  When the page does not show the element, a click there hits something else for 5 seconds, or a dialog opens.
+	 * @see self::awaitDialog()  For a click that opens a dialog.
 	 */
 	public function click(string $selector): array {
 		$place = $this->place($selector);
@@ -443,7 +439,7 @@ class Page {
 	 */
 	public function type(string $selector, string $text): void {
 		if ($text !== '') {
-			$this->explain(fn() => $this->browser->type($this->session, $selector, $text));
+			$this->browser->type($this->session, $selector, $text);
 
 			return;
 		}
@@ -481,6 +477,44 @@ class Page {
 
 
 	// ----------------------------------------------------------------
+	// Dialogs of the browser
+	// ----------------------------------------------------------------
+
+	/**
+	 * Wait until a dialog of the browser is open, such as that of confirm(), and return it.
+	 *
+	 * The page stands still until answerDialog(). The dialog elements of a page are none of the
+	 * browser's dialogs.
+	 *
+	 * Typical usage:
+	 *   $dialog = $page->awaitDialog(fn() => $page->click('#delete'));
+	 *   $page->answerDialog(true);
+	 *
+	 * @param  (\Closure(): mixed)|null  $action  What opens the dialog, and ends where it opens; null when it is open or opens by itself.
+	 * @return array{type:string,message:string}  Type, which is alert, beforeunload, confirm or prompt, and message.
+	 * @throws \RuntimeException  When no dialog opens in time.
+	 * @see \CitOmni\Testing\Chromium::awaitDialog()  What it does with the exceptions of $action.
+	 */
+	public function awaitDialog(?\Closure $action = null): array {
+		return $this->browser->awaitDialog($this->session, $action);
+	}
+
+
+	/**
+	 * Answer the dialog of the browser that is open.
+	 *
+	 * @param  bool  $accept  True for OK or Leave, false for Cancel or Stay; an alert closes either way.
+	 * @param  string|null  $text  Text for a prompt that is accepted, or null for the one that it opened with.
+	 * @return void
+	 * @throws \RuntimeException  When no dialog is open.
+	 * @see \CitOmni\Testing\Chromium::answerDialog()  What has happened when it returns.
+	 */
+	public function answerDialog(bool $accept, ?string $text = null): void {
+		$this->browser->answerDialog($this->session, $accept, $text);
+	}
+
+
+	// ----------------------------------------------------------------
 	// DevTools
 	// ----------------------------------------------------------------
 
@@ -490,10 +524,11 @@ class Page {
 	 * @param  string  $method
 	 * @param  array<string,mixed>  $params
 	 * @return array<string,mixed>  The result.
-	 * @throws \RuntimeException  When the browser refuses the command or does not answer in time.
+	 * @throws \RuntimeException  When the browser refuses the command or does not answer in time, or when a dialog holds the page back.
+	 * @see \CitOmni\Testing\Chromium::send()  Which dialogs do.
 	 */
 	public function send(string $method, array $params = []): array {
-		return $this->explain(fn(): array => $this->browser->send($method, $params, $this->session));
+		return $this->browser->send($method, $params, $this->session);
 	}
 
 
@@ -502,10 +537,10 @@ class Page {
 	 *
 	 * @param  string  $method
 	 * @return array<string,mixed>  Its parameters.
-	 * @throws \RuntimeException  When it does not arrive in time.
+	 * @throws \RuntimeException  When it does not arrive in time, or when a dialog holds the page back.
 	 */
 	public function awaitEvent(string $method): array {
-		return $this->explain(fn(): array => $this->browser->waitFor($method, $this->session));
+		return $this->browser->waitFor($method, $this->session);
 	}
 
 
@@ -584,24 +619,11 @@ class Page {
 	 *
 	 * @param  array{x:float,y:float}  $place
 	 * @param  int  $count  Number of this click in a row of fast clicks.
-	 * @param  float|null  $timeout  Seconds after which a click that does not return is left behind; null waits for it.
 	 * @return void
 	 */
-	private function mouse(array $place, int $count = 1, ?float $timeout = null): void {
-		$event = $place + ['button' => 'left', 'clickCount' => $count];
-		$this->send('Input.dispatchMouseEvent', ['type' => 'mouseMoved'] + $event);
-		$this->send('Input.dispatchMouseEvent', ['type' => 'mousePressed'] + $event);
-
-		if ($timeout === null) {
-			$this->send('Input.dispatchMouseEvent', ['type' => 'mouseReleased'] + $event);
-
-			return;
-		}
-
-		try {
-			$this->browser->send('Input.dispatchMouseEvent', ['type' => 'mouseReleased'] + $event, $this->session, $timeout);
-		} catch (\RuntimeException) {
-			// The click returns only after the dialog that it opened, so its answer is not awaited.
+	private function mouse(array $place, int $count = 1): void {
+		foreach (['mouseMoved', 'mousePressed', 'mouseReleased'] as $type) {
+			$this->send('Input.dispatchMouseEvent', ['type' => $type] + $place + ['button' => 'left', 'clickCount' => $count]);
 		}
 	}
 
@@ -609,53 +631,33 @@ class Page {
 	/**
 	 * Start something that leaves the page, and answer the browser's question whether to leave.
 	 *
-	 * @param  bool  $leave
-	 * @param  \Closure(): void  $start
+	 * @param  bool  $leave  The answer. With true, waits for the next page.
+	 * @param  \Closure(): mixed  $start
 	 * @return void
-	 * @throws \RuntimeException  When the browser does not ask.
+	 * @throws \RuntimeException  When the browser does not ask, or $start fails.
 	 */
-	private function answer(bool $leave, \Closure $start): void {
-		$start();
+	private function leave(bool $leave, \Closure $start): void {
+		$started = false;
 
 		try {
-			$this->browser->waitFor('Page.javascriptDialogOpening', $this->session, self::PATIENCE, static fn(array $params): bool => $params['type'] === 'beforeunload');
+			$dialog = $this->browser->awaitDialog($this->session, static function () use ($start, &$started): void {
+				$start();
+				$started = true;
+			}, self::PATIENCE);
 		} catch (\RuntimeException $e) {
-			throw new \RuntimeException('The browser did not ask before it left the page.', 0, $e);
+			// Without a dialog, $start returns. When it has thrown instead, its own exception says why.
+			throw $started ? new \RuntimeException('The browser did not ask before it left the page.', 0, $e) : $e;
 		}
 
-		$this->send('Page.handleJavaScriptDialog', ['accept' => $leave]);
+		if ($dialog['type'] !== 'beforeunload') {
+			throw new \RuntimeException('The browser did not ask before it left the page. It has opened another dialog: ' . $dialog['type'] . ': ' . $dialog['message']);
+		}
+
+		$this->answerDialog($leave);
 
 		if ($leave) {
 			$this->arrive();
 		}
-	}
-
-
-	/**
-	 * Call the driver, and when that fails, say so if a dialog of the browser holds the page back.
-	 *
-	 * @param  \Closure  $call
-	 * @return mixed  What the call returns.
-	 * @throws \RuntimeException  When the call throws one.
-	 */
-	private function explain(\Closure $call): mixed {
-		try {
-			return $call();
-		} catch (\RuntimeException $e) {
-			$dialogs = $this->dialogs();
-
-			throw $dialogs === [] ? $e : new \RuntimeException($e->getMessage() . ' The browser has opened a dialog: ' . \implode(', ', $dialogs), 0, $e);
-		}
-	}
-
-
-	/**
-	 * Take the dialogs of the browser that have opened and were not answered.
-	 *
-	 * @return list<string>  Type and message of each, such as "alert: Saved".
-	 */
-	private function dialogs(): array {
-		return \array_map(static fn(array $event): string => \rtrim($event['type'] . ': ' . $event['message'], ': '), $this->events('Page.javascriptDialogOpening'));
 	}
 
 

@@ -223,19 +223,27 @@ function linkTo(string $target, string $link): void {
 
 
 /**
- * Run a PHP script to its end, on the PHP binary and php.ini of the suite.
+ * Run a PHP script to its end, on the PHP binary of the suite, and on its php.ini unless another is given.
  *
  * @param  string  $script  Absolute path.
  * @param  list<string>  $args
  * @param  array<string,string>|null  $env  Whole environment of the script, or null for that of the suite.
  * @param  array<string,string>  $ini  INI settings of the script, over those of php.ini.
+ * @param  string|null  $iniFile  Absolute path of a php.ini that takes the place of what the suite runs on, also when that is none.
  * @return array{exit:int,out:string}  Exit code, and what the script wrote to stdout and stderr.
  */
-function runPhp(string $script, array $args, ?array $env = null, array $ini = []): array {
+function runPhp(string $script, array $args, ?array $env = null, array $ini = [], ?string $iniFile = null): array {
 	// A file instead of a pipe, so a script that writes much cannot block on a full pipe. One
 	// handle for both outputs, because on Windows two would overwrite each other.
 	$out = tempDir() . '/out';
-	$process = \proc_open([...HttpServer::phpCommand($ini), $script, ...$args], [0 => ['pipe', 'r'], 1 => ['file', $out, 'a'], 2 => ['redirect', 1]], $pipes, null, $env);
+	// Not -c after the command of the suite: Its -n would still keep PHP from the additional ini files.
+	$command = $iniFile === null ? HttpServer::phpCommand() : [\PHP_BINARY, '-c', $iniFile];
+
+	foreach ($ini as $name => $value) {
+		\array_push($command, '-d', $name . '=' . $value);
+	}
+
+	$process = \proc_open([...$command, $script, ...$args], [0 => ['pipe', 'r'], 1 => ['file', $out, 'a'], 2 => ['redirect', 1]], $pipes, null, $env);
 	\fclose($pipes[0]);
 	$exit = \proc_close($process);
 

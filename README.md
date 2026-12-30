@@ -82,7 +82,8 @@ test('The app answers a ping and logs no error', function () use ($app, $server)
 	$errors = $app->errors();
 
 	check($errors === [], 'Logged: ' . \implode(' | ', $errors));
-	check(\str_starts_with($response['body'], 'OK '), 'Answered ' . $response['status'] . ': ' . $response['body']);
+	// The log says why an app did not start.
+	check(\str_starts_with($response['body'], 'OK '), 'Answered ' . $response['status'] . ': ' . $response['body'] . "\n" . $server->logTail());
 });
 
 done();
@@ -164,6 +165,7 @@ $errors = $app->errors();                                       // What the serv
 - Change no config of a served app, because OPcache may keep the earlier one. Serve another app instead.
 - The classes come from the autoloader of the suite. Templates, language files and icons are copied from beside the Registry that it loads, so they are of the same version. They are copies and no links, so removing the root removes nothing of a checkout.
 - `serve()` takes the file that registers this autoloader, for the process of the server. It must not put a double in place of a class of citomni/kernel.
+- An app that fails before its error handler is in place, such as on a class that this file does not load, answers 500, and `server.log` in its root has PHP's message. `serve()` sets `display_errors`, `error_log`, `error_reporting` and `log_errors` for that, whatever they are in php.ini. The error handler of the app obeys `error_reporting` as well, so `errors()` also has the deprecations that a php.ini leaves out. The INI settings that a suite gives as the second argument win.
 
 ---
 
@@ -249,12 +251,45 @@ $browser->close();
 - `click()` scrolls to the element and sends real mouse events, so user activation and focus work as in normal use. `type()` replaces the text of a field as an input method does, with `input` events but no key events.
 - `evaluate()` waits for promises and returns objects as arrays.
 - `send()` sends any [DevTools command](https://chromedevtools.github.io/devtools-protocol/), and `waitFor()` and `takeEvents()` read the events. What has no method of its own, such as screenshots, key presses and color schemes, goes through them.
-- Nothing waits without a deadline. A script error, a missing element, a failed navigation and a timeout throw a `\RuntimeException`.
+- Nothing waits without a deadline. A script error, a missing element, a failed navigation, a [dialog](#dialogs) that the suite does not expect and a timeout throw a `\RuntimeException`.
 - The browser ends with `close()`, or when the suite ends, also through an uncaught exception.
+
+### Dialogs
+
+A dialog of the browser, such as that of `confirm()` or the question whether to leave a page, holds its page back until it is answered. `awaitDialog()` runs what opens the dialog and returns it, and `answerDialog()` answers it:
+
+```php
+$dialog = $browser->awaitDialog($page, fn() => $browser->click($page, '#delete'));
+// ['type' => 'confirm', 'message' => 'Delete it?']
+$browser->answerDialog($page, true);         // OK; false is Cancel.
+
+$dialog = $browser->awaitDialog($page, fn() => $browser->navigate($page, $url));
+// ['type' => 'beforeunload', 'message' => '']
+$browser->answerDialog($page, true);         // Leave; false is Stay.
+$browser->awaitNewDocument($page);
+```
+
+- The type is `alert`, `beforeunload`, `confirm` or `prompt`. The third argument of `answerDialog()` is the text for a `prompt`, which otherwise returns the one that it opened with.
+- The call that opens the dialog ends there, and nothing after it in the function runs. When it was a navigation, `awaitNewDocument()` waits for its page after the answer.
+- Without a function, `awaitDialog()` returns the dialog that is open or opens next, such as a second one after the answer to the first.
+- While a dialog is open, its page takes nothing but the answer. Every call that needs the page throws at once and names the dialog: `Input.dispatchMouseEvent is held back. The browser has opened a dialog: confirm: Delete it?` So a case fails on a dialog that it does not expect, and on one that it has not answered.
 
 ### Certificates
 
 A certificate error stops a page, as it does for a user. For a self-signed test certificate, give `start()` the base64 SHA-256 of the certificate's SubjectPublicKeyInfo as its second argument. The browser then ignores certificate errors for that key only.
+
+### Flags
+
+`start()` passes further [command line flags](https://www.chromium.org/developers/how-tos/run-chromium-with-flags/) on to the browser. A suite that reads colors from screenshots needs one, because a color profile of the system can change them:
+
+```php
+$browser = Chromium::start($dir, flags: ['--force-color-profile=srgb']);
+```
+
+They come after the flags of the driver, so a flag in both has the value of the suite. Two things do not work this way:
+
+- `--remote-debugging-port` and `--user-data-dir` belong to the driver, which finds the browser through them. With a port of the suite, `start()` fails after 30 seconds when another program has it.
+- A flag of the driver without a value stays. The browser ignores `--proxy-server`, for example, because the driver gives it `--no-proxy-server`.
 
 ### Where it looks for a browser
 
@@ -287,7 +322,7 @@ $page->arrive();                                       // The page that the save
 $address = $page->address();                           // Its path and query, as the address bar shows them.
 $messages = $page->texts('.message');                  // What the page shows, without hidden elements.
 $value = $page->js('return dom.one(args[0]).value;', '#name');
-$problems = $page->problems();                         // Scripts that failed, and dialogs that nobody answered.
+$problems = $page->problems();                         // Scripts that failed, and dialogs that the suite did not expect.
 
 $page->close();
 ```
@@ -297,10 +332,11 @@ $page->close();
 - `press()` knows the keys `Delete`, `Enter`, `Escape`, `Space`, `Tab` and `s`, also after `Control+` or `Shift+`. Another key goes through `send()`, with `Input.dispatchKeyEvent`.
 - `choose()` chooses an option of a select element, and `attach()` chooses files.
 - `goto()`, `reload()` and `travel()` load a page, and `travel()` says whether the browser had kept it in its back/forward cache. `depart()` is a `travel()` that does not wait for the page to load. `clickAndAnswer()` and `gotoAndLeave()` answer the browser's question whether to leave a page.
+- `awaitDialog()` runs what opens another dialog of the browser, such as that of `confirm()`, and returns the dialog, and `answerDialog()` answers it: `$page->awaitDialog(fn() => $page->click('#delete'))`. [Dialogs](#dialogs) describes both; here, `arrive()` waits for the page of a navigation.
 - `until()` waits for a state, and `settle()` gives something that must not happen the time to happen.
 - `js()` runs the body of a function with two parameters. `args` has the further arguments, and `dom` the helpers of [`src/Page.js`](src/Page.js): `one()`, `all()`, `shown()`, `text()` and `set()`.
 - The settings of a page are its size, color scheme and reduced motion, a touch screen, and a browser without scripts or without native dialogs. `resize()` and `media()` change the first three while the page is open.
-- A missing element, a script error and a timeout throw a `\RuntimeException` that says what the page shows or which dialog holds it back. `send()`, `events()`, `awaitEvent()` and `nodes()` reach the DevTools protocol for the rest.
+- A missing element, a script error, a dialog that the suite does not expect and a timeout throw a `\RuntimeException` that says what the page shows or which dialog holds it back. `send()`, `events()`, `awaitEvent()` and `nodes()` reach the DevTools protocol for the rest.
 
 ---
 
@@ -327,7 +363,7 @@ Most messages of the tools say what is wrong. These symptoms have a cause elsewh
 | `Class "CitOmni\..." not found`, or `does not exist` | The autoloader of the suite has no line for the package, or the package is not where the line says. [Installation](#installation) shows the line of citomni/testing. A `TestApp` also needs those of citomni/http and citomni/kernel. |
 | `Unknown app component: app->db`, or another service | The Registry with that service is not among the providers of the `TestApp`. Only that of citomni/http is always there. |
 | A served app answers 404, or `Template '...@app' not found` | A `TestApp` has the routes and the templates of its packages, and those of an app only when `files` has them. |
-| `errors()` is empty, but the answer is not the page | The app failed before its error handler was in place, such as on a class that the file given to `serve()` does not load. PHP's message is in the answer or in `server.log`, as `display_errors` and `log_errors` in php.ini say. With `display_errors` on, the status is 200, so check what a page holds and not its status alone. |
+| `errors()` is empty, but the answer is not the page | The app failed before its error handler was in place, such as on a class that the file given to `serve()` does not load. The status is then 500, and PHP's message is in `server.log`. The file goes with the directory of the suite, so let the suite print the end of it, which `$server->logTail()` returns. A suite that turns `display_errors` on in the INI settings for `serve()` gets the message in the answer instead, with status 200. |
 | `No HTTP response.` | The app took more than 15 seconds, such as by waiting for a request to itself, or it ended the process of the server. |
 | `Cannot connect to the test server as citomni_test@127.0.0.1:3306` | The server is down, [the user](#the-user-of-the-test-databases) does not exist, or `CITOMNI_TEST_PASSWORD` does not hold its password in this process. A terminal from before the variable was set does not have it. |
 | `Access denied for user 'citomni_test'@'127.0.0.1' to database '...'` | The user exists, but without the `GRANT` for [the test databases](#the-user-of-the-test-databases). |
@@ -355,7 +391,7 @@ The suites of `TestApp` load citomni/http, citomni/infrastructure and citomni/ke
 | [`tests/test-app`](tests/test-app/README.md) | `TestApp`: cfg, services, templates and routes in the process of a suite and in a web server, and the database |
 | [`tests/test-database`](tests/test-database/README.md) | `TestDatabase`: create, import, connect and drop, on a real server |
 | [`tests/http-server`](tests/http-server/README.md) | `HttpServer`: requests, responses, start and stop |
-| [`tests/chromium`](tests/chromium/README.md) | `Chromium`: pages, input, events, errors, certificates, start and end, in a real browser |
+| [`tests/chromium`](tests/chromium/README.md) | `Chromium`: pages, input, dialogs, events, errors, certificates, flags, start and end, in a real browser, and messages that arrive in parts |
 | [`tests/page`](tests/page/README.md) | `Page`: what a user can do in a page and what the page says about it, in a real browser |
 | [`tests/temp-dir`](tests/temp-dir/README.md) | `TempDir`: what it removes, what it leaves alone, and the end of a suite |
 

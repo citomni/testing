@@ -198,4 +198,27 @@ test('errors() takes what the served app has logged, each once', function () use
 	$server->stop();
 });
 
+test('An app that fails before its error handler is in place answers 500, and server.log has the message, whatever php.ini says', function (): void {
+	$dir = tempDir();
+	// Each line alone hides the failure: the first behind status 200, and the others from server.log.
+	\file_put_contents($dir . '/php.ini', "display_errors = 1\nlog_errors = 0\nerror_reporting = 0\nerror_log = \"{$dir}/php.log\"\n");
+	$worker = runPhp(__DIR__ . '/worker.php', [$dir], iniFile: $dir . '/php.ini');
+	$answer = \json_decode($worker['out'], true);
+
+	check($worker['exit'] === 0 && \is_array($answer), 'The worker failed: ' . $worker['out']);
+	check(\realpath((string)$answer['ini']) === \realpath($dir . '/php.ini'), 'The worker ran on another php.ini: ' . \json_encode($answer['ini']));
+	check([$answer['status'], $answer['body'], $answer['errors']] === [500, '', []], 'Wrong answer: ' . $worker['out']);
+	check(\str_contains($answer['log'], 'Class "CitOmni\Http\Kernel" not found'), 'server.log has no message: ' . $answer['log']);
+});
+
+test('A suite can turn display_errors on, and gets the message of such an app in the answer', function (): void {
+	$dir = tempDir();
+	\file_put_contents($dir . '/autoload.php', "<?php\n");
+	$server = new TestApp($dir . '/app', [])->serve($dir . '/autoload.php', ['display_errors' => '1']);
+	$response = $server->request('GET', '/');
+
+	check($response['status'] === 200 && \str_contains($response['body'], 'CitOmni\Http\Kernel'), 'Wrong answer: ' . \json_encode($response));
+	$server->stop();
+});
+
 done();

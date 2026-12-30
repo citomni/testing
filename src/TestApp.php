@@ -54,6 +54,14 @@ class TestApp {
 	/** Start of the name that such a file of the suite gets, because TestApp writes one with the name it had. */
 	private const string MOVED = 'files.';
 
+	/** INI settings of a served app, below those of the suite: PHP answers 500 to an error that comes before the error handler of the app, and server.log gets its message. */
+	private const array INI = [
+		'display_errors'  => '0',            // With 1, PHP answers 200 with the message in the body.
+		'error_log'       => '',             // Empty is the output of the server, which goes to server.log.
+		'error_reporting' => (string)\E_ALL,
+		'log_errors'      => '1',
+	];
+
 	/** Number of config directories that app() has written for single Apps. */
 	private int $configs = 0;
 
@@ -180,13 +188,18 @@ class TestApp {
 	 *
 	 * Behavior:
 	 * - Every request that names no file in public/ goes through the Kernel of citomni/http.
+	 * - An error before the error handler of the app is in place, such as a class that $autoload does
+	 *   not load, is answered with 500. PHP's message is in server.log and not in errors().
+	 *     - So it is for every display_errors, error_log, error_reporting and log_errors in php.ini.
+	 *     - With display_errors on in $ini, the answer is 200 with the message in the body.
+	 * - Sets error_reporting to E_ALL, for PHP and for an error handler of the app that obeys it.
 	 *
 	 * Notes:
 	 * - Change no config of an app that is served: OPcache may keep the earlier one. Serve
 	 *   another app instead.
 	 *
 	 * @param  string  $autoload  Absolute path of a PHP file that registers the autoloader of the suite. It must not replace a class of citomni/kernel.
-	 * @param  array<string,string>  $ini  INI settings of the server.
+	 * @param  array<string,string>  $ini  INI settings of the server, which win over those of php.ini and of this method.
 	 * @return HttpServer  The caller stops it, or the end of the suite does.
 	 * @throws \RuntimeException  When the server does not start.
 	 */
@@ -204,7 +217,7 @@ class TestApp {
 
 			PHP . 'require ' . \var_export($autoload, true) . ";\n\n\\CitOmni\\Http\\Kernel::run(\\CITOMNI_PUBLIC_PATH);\n");
 
-		return HttpServer::start($this->root, $ini);
+		return HttpServer::start($this->root, $ini + self::INI);
 	}
 
 
@@ -215,6 +228,7 @@ class TestApp {
 	 * - Uncaught exceptions, PHP errors and fatal errors, but no answers such as 404.
 	 *
 	 * @return list<string>
+	 * @see self::serve()  Where an error is that comes before the error handler of the app.
 	 */
 	public function errors(): array {
 		$messages = [];

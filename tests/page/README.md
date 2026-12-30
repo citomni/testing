@@ -11,7 +11,7 @@ php tests/page/run.php
 Expected result:
 
 ```
-22 passed, 0 failed
+24 passed, 0 failed
 ```
 
 `PASS` lines go to stdout, `FAIL` lines to stderr. The last line holds the totals, and the exit code is 1 when a check fails.
@@ -47,7 +47,9 @@ The error handler of the suite throws on every warning, also on one that `@` sil
 | travel() goes back and forward to pages that the browser has kept, and says so | The back/forward cache, which `chrome-headless-shell` does not have |
 | travel() goes back and forward to pages that the browser loads again, and says so | Pages that the browser cannot keep |
 | reload() loads the page again | `reload()` |
-| The question whether to leave a page is answered, and it is a fault when the browser does not ask | `clickAndAnswer()` with both answers, `gotoAndLeave()` |
+| The question whether to leave a page is answered, and it is a fault when the browser does not ask | `clickAndAnswer()` with both answers, `gotoAndLeave()`, another dialog instead of the question, and an element that is not there |
+| awaitDialog() returns the dialog that a click, a key or a page opens, and answerDialog() answers it | `prompt()` with and without a text, and `alert()` |
+| A dialog that the suite does not expect holds the page back until it is answered, also after problems() has named it | The call that opens the dialog, a later one, and `awaitDialog()` afterwards |
 | A page has the viewport and the preferences that it is given, and both can change | `resize()`, `media()` and their settings |
 | Without scripts, those of the page do not run, and js() does | The setting `scripts` |
 | Without native dialogs, a page has no showModal(), and shows a dialog that is closed | The setting `dialogs` |
