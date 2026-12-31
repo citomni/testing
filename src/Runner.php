@@ -38,8 +38,11 @@ class Runner {
 	/** Pattern of a Composer package name after the vendor, also with the uppercase letters of older ones. */
 	private const string PACKAGE = '/^[a-z0-9]+(([_.]|-{1,2})[a-z0-9]+)*$/Di';
 
-	/** Suites started. */
-	private int $suites = 0;
+	/** Start of the run on the monotonic clock, in seconds. */
+	private readonly float $runStart;
+
+	/** @var array<string,float> Heading of each suite that has run => how long its process took, in seconds. */
+	private array $times = [];
 
 	/** Checks that passed. */
 	private int $passed = 0;
@@ -62,6 +65,9 @@ class Runner {
 			throw new \RuntimeException('CLI only.');
 		}
 
+		// A float in seconds, because the nanoseconds of hrtime() are an int, but on 32-bit PHP a float.
+		$this->runStart = \hrtime(true) / 1e9;
+
 		// A tests/run.php has no autoloader, and this class uses one other.
 		require_once __DIR__ . '/HttpServer.php';
 	}
@@ -74,6 +80,8 @@ class Runner {
 	 * - Runs tests/<suite>/run.php of every suite and then tests/<suite>/database.php of every
 	 *   suite, each group in alphabetical order.
 	 * - Passes the output of each suite on under a heading with its path below tests/.
+	 * - Lists, after the last suite, how long each one took, in the order in which they ran, and says
+	 *   how long the whole run took in the line above the totals.
 	 * - Ends stdout with a line with the number of checks that passed, failed and were skipped.
 	 * - Fails when a check failed, when a suite ended without totals, against them or with two, when
 	 *   the number of its SKIP lines is not that of its skipped checks or one has no name or no
@@ -333,7 +341,7 @@ class Runner {
 
 
 	/**
-	 * Run the suites, and report the totals.
+	 * Run the suites, and report their times and the totals.
 	 *
 	 * @param  array<string,string>  $suites  Script by heading.
 	 * @param  list<string>  $without  Packages to list as those without suites.
@@ -350,6 +358,15 @@ class Runner {
 				$this->suite($heading, $script);
 			}
 
+			if ($this->times !== []) {
+				\fwrite(\STDOUT, "\n== time of each suite\n");
+
+				foreach ($this->times as $heading => $time) {
+					// One unit in one column, so the longest ones stand out. %F, because %f follows the locale.
+					\fwrite(\STDOUT, \sprintf("%7.2F s  %s\n", $time, $heading));
+				}
+			}
+
 			if ($without !== []) {
 				\fwrite(\STDOUT, "\n== packages without suites\n" . \implode("\n", $without) . "\n");
 			}
@@ -358,7 +375,8 @@ class Runner {
 				$this->fail('This run', $suites === [] ? 'found no suites in tests/*/run.php or tests/*/database.php' : 'ran no check, because every suite was skipped');
 			}
 
-			\fwrite(\STDOUT, "\n== total (" . $this->suites . ($this->suites === 1 ? ' suite' : ' suites') . ")\n{$this->passed} passed, {$this->failed} failed, {$this->skipped} skipped\n");
+			$count = \count($this->times);
+			\fwrite(\STDOUT, "\n== total ({$count} " . ($count === 1 ? 'suite' : 'suites') . ') in ' . self::duration(\hrtime(true) / 1e9 - $this->runStart) . "\n{$this->passed} passed, {$this->failed} failed, {$this->skipped} skipped\n");
 		} finally {
 			\restore_error_handler();
 		}
@@ -368,7 +386,14 @@ class Runner {
 
 
 	/**
-	 * Run one suite and count what it reports.
+	 * Run one suite, count what it reports and record how long it took.
+	 *
+	 * A suite is not taken at its word: Its totals count, but they have to agree with its exit code
+	 * and its SKIP lines.
+	 *
+	 * Behavior:
+	 * - Counts at most one fault besides the failed checks of the suite.
+	 * - Records the time from the start of the process to its end, however the suite ends.
 	 *
 	 * @param  string  $heading
 	 * @param  string  $script  Absolute path.
@@ -376,7 +401,8 @@ class Runner {
 	 * @throws \RuntimeException  When the process cannot be started.
 	 */
 	private function suite(string $heading, string $script): void {
-		\fwrite(\STDOUT, ($this->suites++ > 0 ? "\n" : '') . "== {$heading}\n");
+		\fwrite(\STDOUT, ($this->times === [] ? '' : "\n") . "== {$heading}\n");
+		$start = \hrtime(true) / 1e9;
 
 		// Stdout is piped, so the totals can be read. Stderr goes straight through, as a fresh
 		// php://stderr and not as STDERR: proc_open() first seeks a stream to the position that PHP
@@ -414,6 +440,7 @@ class Runner {
 
 		\fclose($pipes[1]);
 		$exit = \proc_close($process);
+		$this->times[$heading] = \hrtime(true) / 1e9 - $start;
 
 		if ($totals === []) {
 			$this->fail($heading, "ended without totals, with exit code {$exit}");
@@ -437,6 +464,23 @@ class Runner {
 		} elseif ($unexplained > 0) {
 			$this->fail($heading, 'has a SKIP line without a name or without a reason');
 		}
+	}
+
+
+	/**
+	 * Format how long something took.
+	 *
+	 * @param  float  $seconds
+	 * @return string  Seconds, such as 4.07 s, and from a minute on minutes and seconds, such as 13 min 16 s.
+	 */
+	private static function duration(float $seconds): string {
+		if ($seconds < 60) {
+			return \sprintf('%.2F s', $seconds);
+		}
+
+		$whole = (int)\round($seconds);
+
+		return \sprintf('%d min %d s', \intdiv($whole, 60), $whole % 60);
 	}
 
 

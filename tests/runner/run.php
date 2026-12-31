@@ -15,6 +15,8 @@ declare(strict_types=1);
 
 namespace CitOmni\Testing\Tests;
 
+use CitOmni\Testing\Runner;
+
 /*
  * Isolated suite for Runner: Packages and apps with small suites of their own, run as their
  * tests/run.php runs them.
@@ -32,6 +34,10 @@ if (\PHP_SAPI !== 'cli') {
 });
 
 require \dirname(__DIR__) . '/bootstrap.php';
+
+
+/** Pattern of the time of a run. A slow or sleeping computer can take any of them past a minute. */
+const RUN_TIME = '(?:\d+\.\d\d s|\d+ min \d+ s)';
 
 
 /**
@@ -110,12 +116,37 @@ function says(string $lines, int $exit = 0): string {
  * @param  string  $root
  * @param  list<string>  $arguments
  * @param  array<string,string>|null  $env  Whole environment, or null for that of this suite.
- * @return array{0:int,1:list<string>}  The lines of stdout and stderr, without empty ones.
+ * @return array{0:int,1:list<string>}  The lines of stdout and stderr, without empty ones and without the times.
+ * @throws \CitOmni\Testing\Tests\Support\CheckFailed  When a time is missing.
+ * @see \CitOmni\Testing\Tests\withoutTimes()  Which times a run must have.
  */
 function run(string $root, array $arguments = [], ?array $env = null): array {
 	$run = runPhp($root . '/tests/run.php', $arguments, $env);
 
-	return [$run['exit'], \array_values(\array_filter(\preg_split('/\R/', $run['out']), static fn(string $line): bool => $line !== ''))];
+	return [$run['exit'], withoutTimes(\array_values(\array_filter(\preg_split('/\R/', $run['out']), static fn(string $line): bool => $line !== '')))];
+}
+
+
+/**
+ * Take the times out of the output of a run, because they differ from one run to the next.
+ *
+ * @param  list<string>  $lines
+ * @return list<string>  The other lines, with the heading of the totals as it is without a time.
+ * @throws \CitOmni\Testing\Tests\Support\CheckFailed  Unless every suite with a heading has a time, in the order of the headings, and the run has one.
+ */
+function withoutTimes(array $lines): array {
+	$suites = \array_values(\preg_grep('/^== .+\.php$/D', $lines));
+
+	// A run without suites has no list. If it had one, the list would stay among the lines.
+	if ($suites !== []) {
+		$list = \array_splice($lines, (int)\array_search('== time of each suite', $lines, true), \count($suites) + 1);
+		check(\preg_replace('/^ *\d+\.\d\d s  /', '== ', $list) === ['== time of each suite', ...$suites], 'Not the time of each suite: ' . \json_encode($list));
+	}
+
+	$lines = \preg_replace('/^(== total \(\d+ suites?\)) in ' . RUN_TIME . '$/D', '$1', $lines, count: $times);
+	check($times === 1, 'Not one time of the run: ' . \json_encode($lines));
+
+	return $lines;
 }
 
 
@@ -354,6 +385,66 @@ test('Arguments choose the suites of the app or of a package, whatever its vendo
 	[$exit, $lines] = run($root, ['app', 'citomni/none', 'citomni/gone']);
 	same([1, ['FAIL citomni/none - has no suites', 'FAIL citomni/gone - is not installed in vendor/', '== home/run.php']], [$exit, \array_slice($lines, 0, 3)]);
 	same([1, ['1 passed, 2 failed, 0 skipped']], [$exit, \array_slice($lines, -1)]);
+});
+
+
+// -- 4. Times ----------------------------------------------------
+
+test('A run ends with the time of each suite, also of one that fails, is skipped or ends without totals, and with its own', function (): void {
+	$root = app([
+		'b/run.php'      => says("PASS b\n1 passed, 0 failed"),
+		'a/run.php'      => says('0 passed, 1 failed', 1),
+		'a/database.php' => 'exit(3);',
+	], ['citomni/one' => ['c/run.php' => says("SKIP c: Reason\n0 passed, 0 failed, 1 skipped")], 'citomni/none' => []]);
+	// The times in the list are aligned, so each takes seven characters, whatever it is.
+	$out = \preg_replace(['/^[ \d]{3}\d\.\d\d(?= s  )/m', '/ in ' . RUN_TIME . '$/m'], ['   N.NN', ' in N.NN s'], runPhp($root . '/tests/run.php', [])['out']);
+
+	check(\str_ends_with($out, <<<'TEXT'
+
+
+		== time of each suite
+		   N.NN s  a/run.php
+		   N.NN s  b/run.php
+		   N.NN s  a/database.php
+		   N.NN s  citomni/one c/run.php
+
+		== packages without suites
+		citomni/none
+
+		== total (4 suites) in N.NN s
+		1 passed, 2 failed, 1 skipped
+
+		TEXT), 'Another end: ' . \json_encode($out));
+});
+
+test('The time of a suite is that of its own process, and the time of the run is not less than theirs together', function (): void {
+	$root = repository([
+		'a/run.php' => 'usleep(300_000); ' . says("PASS a\n1 passed, 0 failed"),
+		'b/run.php' => says("PASS b\n1 passed, 0 failed"),
+	]);
+	$start = \hrtime(true);
+	$out = runPhp($root . '/tests/run.php', [])['out'];
+	$measured = (\hrtime(true) - $start) / 1e9;
+
+	check(\preg_match('~^ *([\d.]+) s  a/run\.php\n *([\d.]+) s  b/run\.php\n\n== total \(2 suites\) in (?:(\d+) min )?([\d.]+) s$~m', $out, $m) === 1, 'Not three times: ' . \json_encode($out));
+	[$a, $b, $run] = [(float)$m[1], (float)$m[2], 60 * (int)$m[3] + (float)$m[4]];
+	// The times are rounded to a hundredth of a second, and that of a run from a minute on to a second.
+	$rounding = $m[3] === '' ? 0.02 : 1.0;
+	$shown = "{$a} s, {$b} s and {$run} s of {$measured} s";
+
+	check($a >= 0.3, 'The time of a suite is too short: ' . $shown);
+	check($a + $b <= $run + $rounding, 'The time of a suite has more than its own process: ' . $shown);
+	check($run <= $measured + $rounding, 'The time of the run is too long: ' . $shown);
+});
+
+test('A run of a minute or more has its time in minutes and seconds', function (): void {
+	// A run that long would hold the suite up, so the case calls what formats the time.
+	$duration = new \ReflectionMethod(Runner::class, 'duration');
+
+	foreach (['0.00 s' => 0.004, '59.94 s' => 59.94, '1 min 0 s' => 60, '2 min 0 s' => 119.6, '13 min 16 s' => 796.04, '61 min 1 s' => 3661] as $expected => $seconds) {
+		$actual = $duration->invoke(null, $seconds);
+		check($actual === $expected, "{$seconds} seconds are '{$actual}', not '{$expected}'");
+	}
 });
 
 done();

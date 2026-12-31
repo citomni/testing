@@ -124,8 +124,26 @@ exit(\CitOmni\Testing\Runner::package(\dirname(__DIR__)));
 
 An app gets the file from citomni/kernel, which calls `Runner::app()`: the suites of the app first, and then those of the packages it has installed. These are the packages of the vendor `citomni`, or of the vendors that the app lists in `tests/vendors.php`, as in `return ['acme', 'citomni'];`. `php tests/run.php app` runs the suites of the app alone, and `php tests/run.php <vendor>/<package>` those of one package, whatever its vendor.
 
+After the output of the suites, a run ends with how long each of them took, how long the whole run took, and the totals. This is the end of a run of the suites of citomni/testing:
+
+```text
+== time of each suite
+   5.78 s  chromium/run.php
+   0.48 s  http-server/run.php
+  15.18 s  page/run.php
+   2.43 s  runner/run.php
+   0.62 s  temp-dir/run.php
+   0.45 s  test-app/run.php
+   0.11 s  test-app/database.php
+   0.12 s  test-database/database.php
+
+== total (8 suites) in 25.18 s
+121 passed, 0 failed, 0 skipped
+```
+
 - `tests/<suite>/run.php` of every suite runs before `tests/<suite>/database.php` of every suite, each group in alphabetical order.
-- The last line has the totals, also when they are zero: `193 passed, 0 failed, 2 skipped`. The exit code is 0 when nothing failed and 1 otherwise.
+- The time of a suite is what passes from the start of its process to its end, also when the suite fails. The list has the order in which the suites ran, and every time in it is in seconds. A run that takes a minute or more has its own time in minutes and seconds, such as `13 min 16 s`.
+- The last line has the totals, also when they are zero. The exit code is 0 when nothing failed and 1 otherwise.
 - These count as a failure besides a failed check: a suite that ends without totals, prints them twice, ends with an exit code although no check failed, or runs no check; a number of skipped checks that is not that of the `SKIP <name>: <reason>` lines, and such a line without the name or the reason; a suite or a package that cannot be read; a `tests/vendors.php` of the app that cannot be read or used, and a vendor in it without a package in `vendor/`; and a run in which no check ran, such as one in which every suite was skipped. Skips alone do not fail a run in which another check has passed.
 
 A suite that hangs is not stopped. It is the one below the last heading; end the run with Ctrl+C.
@@ -387,7 +405,7 @@ The suites of `TestApp` load citomni/http, citomni/infrastructure and citomni/ke
 
 | Suite | Covers |
 |---|---|
-| [`tests/runner`](tests/runner/README.md) | `Runner`: the order of the suites, the totals, what fails a run, and the packages of an app |
+| [`tests/runner`](tests/runner/README.md) | `Runner`: the order of the suites, the totals, what fails a run, the packages of an app, and the times |
 | [`tests/test-app`](tests/test-app/README.md) | `TestApp`: cfg, services, templates and routes in the process of a suite and in a web server, and the database |
 | [`tests/test-database`](tests/test-database/README.md) | `TestDatabase`: create, import, connect and drop, on a real server |
 | [`tests/http-server`](tests/http-server/README.md) | `HttpServer`: requests, responses, start and stop |

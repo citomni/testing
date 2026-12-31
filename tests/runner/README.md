@@ -11,12 +11,16 @@ php tests/runner/run.php
 Expected result:
 
 ```
-34 passed, 0 failed
+37 passed, 0 failed
 ```
 
-On Windows, and when root runs the suite, no directory can be closed to the user, so that check is skipped: `33 passed, 0 failed, 1 skipped`.
+On Windows, and when root runs the suite, no directory can be closed to the user, so that check is skipped: `36 passed, 0 failed, 1 skipped`.
 
 `PASS` and `SKIP` lines go to stdout, `FAIL` lines to stderr. The last line holds the totals, and the exit code is 1 when a check fails.
+
+## How it works
+
+A check compares the output of a run line by line, without the times, because they differ from one run to the next. `run()` takes them out, and fails the check unless every suite that ran has a time, in the order in which they ran, and the run has one. So the checks of what fails a run also show that a suite has its time however it ends.
 
 ## Checks
 
@@ -41,5 +45,8 @@ On Windows, and when root runs the suite, no directory can be closed to the user
 | An app without packages fails the run, and its own suites run | No `vendor/` |
 | An app in a directory whose name is a pattern runs its own suites, and not those of the directory beside it | Brackets in the path, for the suites and for the packages |
 | Arguments choose the suites of the app or of a package, whatever its vendor | `app`, `<vendor>/<package>`, and a package that is not installed or has no suites |
+| A run ends with the time of each suite, also of one that fails, is skipped or ends without totals, and with its own | The end of the output as it stands: the list, the packages without suites, the time of the run and the totals |
+| The time of a suite is that of its own process, and the time of the run is not less than theirs together | A suite that sleeps before one that does not, against the time that the check measures itself |
+| A run of a minute or more has its time in minutes and seconds | The format below, at and above a minute, and the rounding, without a run that long |
 
 `php tests/run.php` runs every suite of the package.
