@@ -48,6 +48,8 @@ test('remove() removes the directory with everything in it, and a second call do
 	$directory = TempDir::create('testing_example');
 	\mkdir($directory . '/a/b', 0700, true);
 	\file_put_contents($directory . '/a/b/file', 'x');
+	\file_put_contents($directory . '/a/readonly', 'x');
+	\chmod($directory . '/a/readonly', 0400);
 	\file_put_contents($directory . '/.hidden', 'x');
 	\mkdir($directory . '/Æblegrød og kaffe');
 	\file_put_contents($directory . '/Æblegrød og kaffe/fil', 'x');

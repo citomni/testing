@@ -6,7 +6,7 @@ Shared, development-only test tools for CitOmni packages and apps.
 
 | Tool | Does |
 |---|---|
-| [`\CitOmni\Testing\Runner`](#runner) | Runs the suites of a package or an app, each in a process of its own, and adds up what they report |
+| [`\CitOmni\Testing\Runner`](#runner) | Runs the suites of a package or an app, each in a process of its own, adds up what they report, and says which code it ran on |
 | [`\CitOmni\Testing\TestApp`](#testapp) | Makes an app for a suite, with the real `App` and the Registries that the suite names |
 | [`\CitOmni\Testing\TestDatabase`](#testdatabase) | Creates a database for a suite and drops it again |
 | [`\CitOmni\Testing\HttpServer`](#httpserver) | Serves an app with PHP's built-in web server and sends it raw HTTP requests |
@@ -21,6 +21,7 @@ How a suite is written, how it reports and when it fails is in the [CitOmni test
 ## Requirements
 
 - PHP, in the version that `composer.json` requires
+- For what `Runner` says about the code: git on `PATH`. Without it, the run says so, and is otherwise the same.
 - For `TestApp`: citomni/kernel and citomni/http, loaded by the autoloader of the suite, and citomni/infrastructure when the app has a database. `composer.json` names the releases that are too old, under `conflict`.
 - For `TestDatabase`: ext-mysqli and a local MySQL or MariaDB server with the user [`citomni_test`](#the-user-of-the-test-databases)
 - For `Chromium` and `Page`: Chrome, Chromium or Edge
@@ -124,21 +125,49 @@ exit(\CitOmni\Testing\Runner::package(\dirname(__DIR__)));
 
 An app gets the file from citomni/kernel, which calls `Runner::app()`: the suites of the app first, and then those of the packages it has installed. These are the packages of the vendor `citomni`, or of the vendors that the app lists in `tests/vendors.php`, as in `return ['acme', 'citomni'];`. `php tests/run.php app` runs the suites of the app alone, and `php tests/run.php <vendor>/<package>` those of one package, whatever its vendor.
 
-After the output of the suites, a run ends with how long each of them took, how long the whole run took, and the totals. This is the end of a run of the suites of citomni/testing:
+A run begins with [what it is](#which-code-a-run-is-about): when it started, on which PHP and system, what was asked for, and on which code. After the output of the suites, it ends with how long each of them took, what it is once more, how long it took, and the totals. This is a run of the suites of citomni/testing, in a working copy with changes, with the output of the suites left out (`...`):
 
 ```text
-== time of each suite
-   5.78 s  chromium/run.php
-   0.48 s  http-server/run.php
-  15.18 s  page/run.php
-   2.43 s  runner/run.php
-   0.62 s  temp-dir/run.php
-   0.45 s  test-app/run.php
-   0.11 s  test-app/database.php
-   0.12 s  test-database/database.php
+== this run
+started: 2027-01-01T21:21:29Z
+PHP: 8.5.14
+system: Linux 6.18.44-fc-v5796 #1 SMP PREEMPT_DYNAMIC @0 x86_64
+asked for: every suite of the package
+code as git saw it before the first suite:
+  citomni/testing@a2f6fbaf70fa: 7 changed, 1 untracked
+  citomni/cli@704fde762fd9: clean, tree c24f97b59e22
+  citomni/demo-provider@67ba543b2fe3: clean, tree 8e4944da3a56
+  citomni/http@935c24e90a77: clean, tree ad929feeba00
+  citomni/infrastructure@f00494bd906a: clean, tree abfba535025d
+  citomni/kernel@1c8b52db583c: clean, tree 3dc213682651
 
-== total (8 suites) in 25.18 s
-121 passed, 0 failed, 0 skipped
+...
+
+== time of each suite
+   4.92 s  chromium/run.php
+   0.47 s  http-server/run.php
+  14.45 s  page/run.php
+   3.57 s  runner/run.php
+   0.58 s  temp-dir/run.php
+   0.41 s  test-app/run.php
+   0.10 s  test-app/database.php
+   0.09 s  test-database/database.php
+
+== this run
+started: 2027-01-01T21:21:29Z
+PHP: 8.5.14
+system: Linux 6.18.44-fc-v5796 #1 SMP PREEMPT_DYNAMIC @0 x86_64
+asked for: every suite of the package
+code as git saw it before the first suite, and after the last where that differs:
+  citomni/testing@a2f6fbaf70fa: 7 changed, 1 untracked
+  citomni/cli@704fde762fd9: clean, tree c24f97b59e22
+  citomni/demo-provider@67ba543b2fe3: clean, tree 8e4944da3a56
+  citomni/http@935c24e90a77: clean, tree ad929feeba00
+  citomni/infrastructure@f00494bd906a: clean, tree abfba535025d
+  citomni/kernel@1c8b52db583c: clean, tree 3dc213682651
+
+== total (8 suites) in 25.04 s
+134 passed, 0 failed, 0 skipped
 ```
 
 - `tests/<suite>/run.php` of every suite runs before `tests/<suite>/database.php` of every suite, each group in alphabetical order.
@@ -147,6 +176,42 @@ After the output of the suites, a run ends with how long each of them took, how 
 - These count as a failure besides a failed check: a suite that ends without totals, prints them twice, ends with an exit code although no check failed, or runs no check; a number of skipped checks that is not that of the `SKIP <name>: <reason>` lines, and such a line without the name or the reason; a suite or a package that cannot be read; a `tests/vendors.php` of the app that cannot be read or used, and a vendor in it without a package in `vendor/`; and a run in which no check ran, such as one in which every suite was skipped. Skips alone do not fail a run in which another check has passed.
 
 A suite that hangs is not stopped. It is the one below the last heading; end the run with Ctrl+C.
+
+### Which code a run is about
+
+Whoever passes the result of a run on can copy what it covers from its output. The runner says it twice: before the first suite, because a run that is stopped has no end, and above the totals, because the output in between can be thousands of lines long.
+
+- `started` is the start of the run in UTC, and `system` what PHP's `php_uname()` returns without the name of the computer.
+- `asked for` is `every suite of the package`, `every suite of the app and of its packages`, or the arguments.
+- The code has the app or the package under test first, and then the packages that its suites can load, in alphabetical order and also when none of their own suites runs. In an app, these are the packages whose suites were asked for, and every other one in `vendor/` that is a checkout of its own. A copy made by Composer has no line unless its suites were asked for. For a package, they are those of `citomni` and of its own vendor in `CITOMNI_TEST_VENDOR`. An app that lies there, with the type `project` in `composer.json`, is none of them.
+
+A line of the code has the name in `composer.json`, or that of the directory when it has none there, and what git says about the directory:
+
+| Line | Means |
+|---|---|
+| `citomni/http@935c24e90a77: clean, tree ad929feeba00` | The commit of the working copy, in which git finds no changed and no untracked file, and the tree of that commit |
+| `citomni/http@935c24e90a77: 2 changed, 1 untracked` | The commit, and the number of files in which the working copy differs from it |
+| `citomni/http: no commit yet, 2 changed, 1 untracked` | A repository without a commit |
+| `citomni/http: no checkout of its own` | The directory is not the root of a repository. It can be a copy made by Composer, whose version is in the app's `composer.lock`. |
+| `citomni/http: git cannot be started` | PHP could not start it, such as when it is not on `PATH` |
+| `citomni/http: git failed: ...` | What git says, such as that [another user](#troubleshooting) owns the directory |
+| `citomni/http: git does not answer` | Git had no answer after 30 seconds, such as for a directory on a network drive that is gone. The run goes on without it. |
+| `citomni/http: cannot be read` | The directory, such as one that a suite has removed |
+
+Only a clean working copy ties a run to its code. Two commits with the same tree have the same files, so the tree finds the code again when the commit itself was never pushed, such as one whose patch was applied and committed elsewhere: `git log --format='%H %T'` lists the commits of a branch with their trees. Files that git ignores do not count, and neither do changes that git has been told to overlook with `git update-index --assume-unchanged` or `--skip-worktree`.
+
+Git is asked before the first suite and again after the last. Where the second answer differs, the list above the totals has both:
+
+```text
+  citomni/kernel@1c8b52db583c: clean, tree 3dc213682651
+    after the last suite: citomni/kernel@1c8b52db583c: 1 changed, 0 untracked
+```
+
+Two equal answers do not show that the code stayed the same. They miss an edit that was undone in between, and a further edit of a file that was changed already.
+
+The list does not have the version of a program that only the suites know, such as the database server or a browser.
+
+Nothing of this is a check: It changes neither the totals nor the exit code. The runner asks git for nothing that writes to a repository, also not to its index. To compare a file, git can run a filter that the repository has configured, as it does for any `git status`. When git does not answer, the runner kills the process that it has started, but not what that has started itself: such a filter, or on Windows the git behind the launcher `cmd\git.exe`. They go on until they end by themselves.
 
 ---
 
@@ -386,6 +451,7 @@ Most messages of the tools say what is wrong. These symptoms have a cause elsewh
 | `Cannot connect to the test server as citomni_test@127.0.0.1:3306` | The server is down, [the user](#the-user-of-the-test-databases) does not exist, or `CITOMNI_TEST_PASSWORD` does not hold its password in this process. A terminal from before the variable was set does not have it. |
 | `Access denied for user 'citomni_test'@'127.0.0.1' to database '...'` | The user exists, but without the `GRANT` for [the test databases](#the-user-of-the-test-databases). |
 | `Cannot drop citomni_test_..., which a transaction may still use` | A connection of the suite has a transaction open. That of an `App` stays open after the last use of the `App`, until `\gc_collect_cycles()` frees both, because the `App` and its `db` service refer to each other. |
+| `git failed: fatal: detected dubious ownership in repository at '...'` in what a run says about its code | The directory belongs to another user, such as one that an administrator has made. Git describes it after `git config --global --add safe.directory <directory>`. The suites run either way. |
 | `Cannot remove ...` on stderr when the suite ends | A process still uses a file in the directory, such as one that the suite has started itself and not ended. It fails no check. Remove the directory yourself. |
 
 [Troubleshooting](https://github.com/citomni/docs/blob/main/contribute/testing-guide.md#troubleshooting) in the testing guide is about every suite, such as one that ends without totals.
@@ -401,11 +467,11 @@ php tests/run.php
 php tests/http-server/run.php    # one suite alone
 ```
 
-The suites of `TestApp` load citomni/http, citomni/infrastructure and citomni/kernel from the directory in `CITOMNI_TEST_VENDOR`, and are skipped without them. The others need no other package. The database suites need the server and the user that [TestDatabase](#testdatabase) describes, and those of `Chromium` and `Page` need [a browser](#where-it-looks-for-a-browser). Without them, they fail.
+The suites of `TestApp` load citomni/http, citomni/infrastructure and citomni/kernel from the directory in `CITOMNI_TEST_VENDOR`, and are skipped without them. The others need no other package. The database suites need the server and the user that [TestDatabase](#testdatabase) describes, those of `Chromium` and `Page` need [a browser](#where-it-looks-for-a-browser), and that of `Runner` needs git. Without them, they fail.
 
 | Suite | Covers |
 |---|---|
-| [`tests/runner`](tests/runner/README.md) | `Runner`: the order of the suites, the totals, what fails a run, the packages of an app, and the times |
+| [`tests/runner`](tests/runner/README.md) | `Runner`: the order of the suites, the totals, what fails a run, the packages of an app, the times, and what a run says about itself and its code |
 | [`tests/test-app`](tests/test-app/README.md) | `TestApp`: cfg, services, templates and routes in the process of a suite and in a web server, and the database |
 | [`tests/test-database`](tests/test-database/README.md) | `TestDatabase`: create, import, connect and drop, on a real server |
 | [`tests/http-server`](tests/http-server/README.md) | `HttpServer`: requests, responses, start and stop |

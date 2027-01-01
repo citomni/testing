@@ -32,7 +32,7 @@ The links in the check of links are junctions on Windows, because a junction nee
 | Check | Covers |
 |---|---|
 | create() makes an empty directory of its own, with its name in the path | The form of the path, which resolves to itself |
-| remove() removes the directory with everything in it, and a second call does nothing | Folders in folders, a hidden file, a name that is not ASCII; a later directory at the same path stays |
+| remove() removes the directory with everything in it, and a second call does nothing | Folders in folders, a read-only file, a hidden one, a name that is not ASCII; a later directory at the same path stays |
 | remove() waits for nothing when the suite has removed the directory itself | A directory that is gone already |
 | remove() refuses a directory that create() did not make | The `\LogicException`; the directory stays |
 | A link in the directory goes, also one that leads nowhere, and what it leads to stays | A link to a directory with files in it, as to the checkout of a package, and one to a directory that is gone |

@@ -117,11 +117,15 @@ class TempDir {
 			return $names !== false && !\in_array(\basename($path), $names, true);
 		}
 
+		$type = $status['mode'] & 0o170000;
+
 		// Whatever leads to another directory has another type here. On Windows, a junction and a
 		// mounted volume have none, and is_link() does not know them.
-		if (($status['mode'] & 0o170000) !== 0o040000) {
-			// On Windows, rmdir() removes what leads to a directory.
-			return self::quietly(static fn(): bool => \unlink($path) || \rmdir($path));
+		if ($type !== 0o040000) {
+			// On Windows, rmdir() removes what leads to a directory, and unlink() no file that is
+			// read-only, as those in the repositories of git are. chmod() follows a link, so it is
+			// for a file alone.
+			return self::quietly(static fn(): bool => \unlink($path) || \rmdir($path) || ($type === 0o100000 && \chmod($path, 0600) && \unlink($path)));
 		}
 
 		foreach (self::quietly(static fn(): array|false => \scandir($path)) ?: [] as $name) {

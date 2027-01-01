@@ -15,14 +15,18 @@ declare(strict_types=1);
 
 namespace CitOmni\Testing\Tests;
 
+use CitOmni\Testing\Checkout;
 use CitOmni\Testing\Runner;
 
 /*
- * Isolated suite for Runner: Packages and apps with small suites of their own, run as their
- * tests/run.php runs them.
+ * Isolated suite for Runner and for Checkout, which the runner asks about the code: Packages and
+ * apps with small suites of their own, run as their tests/run.php runs them.
  *
  * Usage:
  *   php tests/runner/run.php
+ *
+ * Notes:
+ * - Needs git on PATH for the cases that make a repository. Without it, they fail.
  */
 
 if (\PHP_SAPI !== 'cli') {
@@ -111,19 +115,128 @@ function says(string $lines, int $exit = 0): string {
 
 
 /**
+ * Return the environment of a run: that of this suite, without what could change or slow down the cases.
+ *
+ * With the packages in CITOMNI_TEST_VENDOR, every run would ask git about all of them. The git config
+ * of the developer could change what git says, and the variables that git sets for a hook would lead
+ * it to the repository of the hook.
+ *
+ * @param  array<string,string>  $variables  Variables over it, with names in uppercase.
+ * @return array<string,string>
+ */
+function environment(array $variables = []): array {
+	static $config = null;
+
+	if ($config === null) {
+		$config = tempDir() . '/gitconfig';
+		// Without maintenance, no process of git is left behind a commit.
+		\file_put_contents($config, "[user]\n\tname = Suite\n\temail = suite@example.com\n[maintenance]\n\tauto = false\n");
+	}
+
+	$variables += ['CITOMNI_TEST_VENDOR' => '', 'GIT_CONFIG_GLOBAL' => $config, 'GIT_CONFIG_NOSYSTEM' => '1'];
+	// On Windows, PATH can be Path, and two of them are one too many.
+	$inherited = \array_filter(\getenv(), static fn(string $name): bool => !\str_starts_with($name, 'GIT_') && !isset($variables[\strtoupper($name)]), \ARRAY_FILTER_USE_KEY);
+
+	return $variables + $inherited;
+}
+
+
+/**
+ * Run git in a directory.
+ *
+ * @param  string  $directory
+ * @param  string  ...$arguments
+ * @return string  What it wrote, without the end of the last line.
+ * @throws \RuntimeException  When it failed.
+ */
+function git(string $directory, string ...$arguments): string {
+	$process = \proc_open(['git', '-C', $directory, ...$arguments], [0 => ['null'], 1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, null, environment());
+	$out = \rtrim((string)\stream_get_contents($pipes[1]));
+	$exit = \proc_close($process);
+
+	if ($exit !== 0) {
+		throw new \RuntimeException($exit === 127 ? 'Needs git, and there is none on PATH.' : 'git ' . \implode(' ', $arguments) . ' ended with ' . $exit . ': ' . $out);
+	}
+
+	return $out;
+}
+
+
+/**
+ * Commit all that is in a directory, in a repository of its own.
+ *
+ * @param  string  $directory
+ * @return array{commit:string,tree:string}  As many digits of each as a run shows.
+ */
+function commit(string $directory): array {
+	git($directory, 'init', '-q');
+	git($directory, 'add', '-A');
+	git($directory, 'commit', '-q', '-m', 'Commit');
+
+	return ['commit' => \substr(git($directory, 'rev-parse', 'HEAD'), 0, 12), 'tree' => \substr(git($directory, 'rev-parse', 'HEAD^{tree}'), 0, 12)];
+}
+
+
+/**
  * Run the suites of a repository, and return the exit code and the lines of its output.
  *
  * @param  string  $root
  * @param  list<string>  $arguments
- * @param  array<string,string>|null  $env  Whole environment, or null for that of this suite.
- * @return array{0:int,1:list<string>}  The lines of stdout and stderr, without empty ones and without the times.
- * @throws \CitOmni\Testing\Tests\Support\CheckFailed  When a time is missing.
+ * @param  array<string,string>  $variables  Variables over those of environment().
+ * @return array{0:int,1:list<string>}  The lines of stdout and stderr, without empty ones, without the times and without what the run says about itself.
+ * @throws \CitOmni\Testing\Tests\Support\CheckFailed  When a time is missing, or what the run says about itself.
  * @see \CitOmni\Testing\Tests\withoutTimes()  Which times a run must have.
+ * @see \CitOmni\Testing\Tests\introductions()  Where a run must say what it is.
  */
-function run(string $root, array $arguments = [], ?array $env = null): array {
-	$run = runPhp($root . '/tests/run.php', $arguments, $env);
+function run(string $root, array $arguments = [], array $variables = []): array {
+	$run = introductions($root, $arguments, $variables);
 
-	return [$run['exit'], withoutTimes(\array_values(\array_filter(\preg_split('/\R/', $run['out']), static fn(string $line): bool => $line !== '')))];
+	return [$run['exit'], withoutTimes($run['lines'])];
+}
+
+
+/**
+ * Run the suites of a repository, and return what the run says about itself.
+ *
+ * @param  string  $root
+ * @param  list<string>  $arguments
+ * @param  array<string,string>  $variables  Variables over those of environment().
+ * @return array{exit:int,before:list<string>,after:list<string>,lines:list<string>}  What it says before the first suite and above the totals, each without the heading, and the other lines that are not empty.
+ * @throws \CitOmni\Testing\Tests\Support\CheckFailed  Unless it says both, there and nowhere else.
+ */
+function introductions(string $root, array $arguments = [], array $variables = []): array {
+	$run = runPhp($root . '/tests/run.php', $arguments, environment($variables));
+	$lines = \array_values(\array_filter(\preg_split('/\R/', $run['out']), static fn(string $line): bool => $line !== ''));
+	$headings = \array_keys(\preg_grep('/^== /', $lines));
+	$own = \array_keys($lines, '== this run', true);
+
+	check(\count($own) === 2 && $own[0] === $headings[0] && $own[1] === $headings[\count($headings) - 2], 'Not what the run is before the first suite and above the totals: ' . \json_encode($lines));
+
+	$parts = [];
+
+	// The one at the end first, so the other keeps its place. A run without suites has a FAIL line between them.
+	foreach (['after' => $own[1], 'before' => $own[0]] as $part => $start) {
+		$next = \array_find(\array_keys(\preg_grep('/^(==|FAIL) /', $lines)), static fn(int $key): bool => $key > $start);
+		$parts[$part] = \array_slice(\array_splice($lines, $start, $next - $start), 1);
+	}
+
+	return ['exit' => $run['exit'], 'lines' => $lines] + $parts;
+}
+
+
+/**
+ * Return the exit code of a run, and what it says about its code.
+ *
+ * @param  array{exit:int,before:list<string>,after:list<string>}  $run  As introductions() returns it.
+ * @param  string  $when  before or after.
+ * @return array{0:int,1:list<string>}
+ * @throws \CitOmni\Testing\Tests\Support\CheckFailed  Unless the code comes after the four other facts.
+ */
+function codeOf(array $run, string $when = 'before'): array {
+	$heading = 'code as git saw it before the first suite' . ($when === 'before' ? ':' : ', and after the last where that differs:');
+	check(($run[$when][4] ?? '') === $heading, 'No code after the other facts: ' . \json_encode($run[$when]));
+
+	return [$run['exit'], \array_slice($run[$when], 5)];
 }
 
 
@@ -147,6 +260,18 @@ function withoutTimes(array $lines): array {
 	check($times === 1, 'Not one time of the run: ' . \json_encode($lines));
 
 	return $lines;
+}
+
+
+/**
+ * Put the same time in the place of every time in the output of a run.
+ *
+ * @param  string  $out
+ * @return string
+ */
+function withFixedTimes(string $out): string {
+	// The times in the list are aligned, so each takes seven characters, whatever it is.
+	return \preg_replace(['/^[ \d]{3}\d\.\d\d(?= s  )/m', '/ in ' . RUN_TIME . '$/m'], ['   N.NN', ' in N.NN s'], $out);
 }
 
 
@@ -211,7 +336,7 @@ test('Skipped checks do not fail a run in which another check has passed', funct
 test('A suite runs on the PHP binary, the php.ini and the environment of the run, and without input', function (): void {
 	$root = repository(['a/run.php' => 'echo json_encode([PHP_BINARY, php_ini_loaded_file(), getenv("CITOMNI_TEST_PARALLEL"), stream_get_contents(STDIN)]), "\n"; ' . says("PASS a\n1 passed, 0 failed")]);
 	$ini = \php_ini_loaded_file() === false ? false : \realpath(\php_ini_loaded_file());
-	[, $lines] = run($root, env: ['CITOMNI_TEST_PARALLEL' => 'x'] + \getenv());
+	[, $lines] = run($root, variables: ['CITOMNI_TEST_PARALLEL' => 'x']);
 
 	same([\PHP_BINARY, $ini, 'x', ''], \json_decode($lines[1], true, 2, \JSON_THROW_ON_ERROR));
 });
@@ -302,7 +427,7 @@ test('An app runs its own suites and then those of its citomni packages, with it
 	$told = $root . '/vendor';
 	$suite = static fn(string $heading): array => ['== ' . $heading, $told, 'PASS a', '1 passed, 0 failed'];
 
-	same([0, [...$suite('home/database.php'), ...$suite('citomni/one c/run.php'), ...$suite('citomni/one b/database.php'), ...$suite('citomni/two b/run.php'), '== packages without suites', 'citomni/none', '== total (4 suites)', '4 passed, 0 failed, 0 skipped']], run($root, env: ['CITOMNI_TEST_VENDOR' => '/elsewhere'] + \getenv()));
+	same([0, [...$suite('home/database.php'), ...$suite('citomni/one c/run.php'), ...$suite('citomni/one b/database.php'), ...$suite('citomni/two b/run.php'), '== packages without suites', 'citomni/none', '== total (4 suites)', '4 passed, 0 failed, 0 skipped']], run($root, variables: ['CITOMNI_TEST_VENDOR' => '/elsewhere']));
 });
 
 test('A directory beside the packages with a name that no package can have is none', function (): void {
@@ -387,6 +512,14 @@ test('Arguments choose the suites of the app or of a package, whatever its vendo
 	same([1, ['1 passed, 2 failed, 0 skipped']], [$exit, \array_slice($lines, -1)]);
 });
 
+test('A run with arguments does not run tests/vendors.php', function (): void {
+	$suite = says("PASS a\n1 passed, 0 failed");
+	$root = app(['home/run.php' => $suite, 'vendors.php' => 'touch(__DIR__ . "/has-run"); return ["acme"];'], ['citomni/one' => ['a/run.php' => $suite]]);
+
+	same([0, ['== home/run.php', '== citomni/one a/run.php', '== total (2 suites)']], headings($root, ['app', 'citomni/one']));
+	check(!\file_exists($root . '/tests/has-run'), 'The file has been run');
+});
+
 
 // -- 4. Times ----------------------------------------------------
 
@@ -396,10 +529,10 @@ test('A run ends with the time of each suite, also of one that fails, is skipped
 		'a/run.php'      => says('0 passed, 1 failed', 1),
 		'a/database.php' => 'exit(3);',
 	], ['citomni/one' => ['c/run.php' => says("SKIP c: Reason\n0 passed, 0 failed, 1 skipped")], 'citomni/none' => []]);
-	// The times in the list are aligned, so each takes seven characters, whatever it is.
-	$out = \preg_replace(['/^[ \d]{3}\d\.\d\d(?= s  )/m', '/ in ' . RUN_TIME . '$/m'], ['   N.NN', ' in N.NN s'], runPhp($root . '/tests/run.php', [])['out']);
+	$out = withFixedTimes(runPhp($root . '/tests/run.php', [], environment())['out']);
 
-	check(\str_ends_with($out, <<<'TEXT'
+	// What the run says about itself has a case of its own.
+	check(\str_ends_with(\preg_replace('/^== this run\n(?:.+\n)+\n/m', '', $out), <<<'TEXT'
 
 
 		== time of each suite
@@ -423,10 +556,10 @@ test('The time of a suite is that of its own process, and the time of the run is
 		'b/run.php' => says("PASS b\n1 passed, 0 failed"),
 	]);
 	$start = \hrtime(true);
-	$out = runPhp($root . '/tests/run.php', [])['out'];
+	$out = runPhp($root . '/tests/run.php', [], environment())['out'];
 	$measured = (\hrtime(true) - $start) / 1e9;
 
-	check(\preg_match('~^ *([\d.]+) s  a/run\.php\n *([\d.]+) s  b/run\.php\n\n== total \(2 suites\) in (?:(\d+) min )?([\d.]+) s$~m', $out, $m) === 1, 'Not three times: ' . \json_encode($out));
+	check(\preg_match('~^ *([\d.]+) s  a/run\.php\n *([\d.]+) s  b/run\.php\n(?:.*\n)*== total \(2 suites\) in (?:(\d+) min )?([\d.]+) s$~m', $out, $m) === 1, 'Not three times: ' . \json_encode($out));
 	[$a, $b, $run] = [(float)$m[1], (float)$m[2], 60 * (int)$m[3] + (float)$m[4]];
 	// The times are rounded to a hundredth of a second, and that of a run from a minute on to a second.
 	$rounding = $m[3] === '' ? 0.02 : 1.0;
@@ -445,6 +578,269 @@ test('A run of a minute or more has its time in minutes and seconds', function (
 		$actual = $duration->invoke(null, $seconds);
 		check($actual === $expected, "{$seconds} seconds are '{$actual}', not '{$expected}'");
 	}
+});
+
+
+// -- 5. What a run says about itself -----------------------------
+
+test('A run says before the first suite and above the totals when it started, on what, what was asked for and on which code', function (): void {
+	$root = app(['home/run.php' => says("PASS a\n1 passed, 0 failed")], ['citomni/one' => ['b/run.php' => says("PASS b\n1 passed, 0 failed")], 'citomni/none' => []]);
+	put($root, 'composer.json', '{"name": "acme/site"}');
+	$app = commit($root);
+	$from = \time();
+	// Another timezone than UTC, so a local time stands out.
+	$out = withFixedTimes(runPhp($root . '/tests/run.php', [], environment(), ['date.timezone' => 'Asia/Tokyo'])['out']);
+
+	check(\preg_match('/^started: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)$/m', $out, $m) === 1, 'No start in UTC: ' . \json_encode($out));
+	$started = (new \DateTimeImmutable($m[1]))->getTimestamp();
+	check($started >= $from && $started <= \time(), 'Not the time of the start: ' . $m[1]);
+
+	$php = \PHP_VERSION;
+	$system = \preg_replace('/ ' . \preg_quote(\php_uname('n'), '/') . '/', '', \php_uname(), 1);
+	$facts = "started: {$m[1]}\nPHP: {$php}\nsystem: {$system}\nasked for: every suite of the app and of its packages";
+	$code = "  acme/site@{$app['commit']}: clean, tree {$app['tree']}\n  citomni/none: no checkout of its own\n  citomni/one: no checkout of its own";
+
+	check($out === <<<TEXT
+		== this run
+		{$facts}
+		code as git saw it before the first suite:
+		{$code}
+
+		== home/run.php
+		PASS a
+		1 passed, 0 failed
+
+		== citomni/one b/run.php
+		PASS b
+		1 passed, 0 failed
+
+		== time of each suite
+		   N.NN s  home/run.php
+		   N.NN s  citomni/one b/run.php
+
+		== packages without suites
+		citomni/none
+
+		== this run
+		{$facts}
+		code as git saw it before the first suite, and after the last where that differs:
+		{$code}
+
+		== total (2 suites) in N.NN s
+		2 passed, 0 failed, 0 skipped
+
+		TEXT, 'Another output: ' . \json_encode($out));
+});
+
+test('A changed working copy has the number of its changed and untracked files instead of a tree, also when its config hides them', function (): void {
+	$root = repository(['a/run.php' => says("PASS a\n1 passed, 0 failed")]);
+
+	foreach (['composer.json' => '{"name": "acme/shop"}', '.gitignore' => '/ignored/', 'changed.txt' => '1', 'deleted.txt' => '1'] as $path => $content) {
+		put($root, $path, $content);
+	}
+
+	$code = commit($root);
+	put($root, 'ignored/file.txt', '1');
+	same([0, ["  acme/shop@{$code['commit']}: clean, tree {$code['tree']}"]], codeOf(introductions($root)));
+
+	git($root, 'config', 'status.showUntrackedFiles', 'no');
+	put($root, 'new/one.txt', '1');
+	same([0, ["  acme/shop@{$code['commit']}: 0 changed, 1 untracked"]], codeOf(introductions($root)));
+
+	put($root, 'changed.txt', '2');
+	\unlink($root . '/deleted.txt');
+	put($root, 'staged.txt', '1');
+	git($root, 'add', 'staged.txt');
+	put($root, 'new/two.txt', '1');
+	same([0, ["  acme/shop@{$code['commit']}: 3 changed, 2 untracked"]], codeOf(introductions($root)));
+});
+
+test('A repository without a commit says so, with its files', function (): void {
+	$root = repository(['a/run.php' => says("PASS a\n1 passed, 0 failed")]);
+	put($root, 'composer.json', '{"name": "acme/shop"}');
+	git($root, 'init', '-q');
+	git($root, 'add', 'composer.json');
+
+	same([0, ['  acme/shop: no commit yet, 1 changed, 2 untracked']], codeOf(introductions($root)));
+});
+
+test('Code that changes during the run stands at the end as it was before the first suite and after the last, and the run passes', function (): void {
+	$beside = tempDir();
+
+	foreach (['one', 'two'] as $name) {
+		put($beside, 'citomni/' . $name . '/composer.json', '{"name": "citomni/' . $name . '"}');
+		$codes[$name] = commit($beside . '/citomni/' . $name);
+	}
+
+	$root = repository([
+		'a/run.php' => 'file_put_contents(dirname(__DIR__, 2) . "/file.txt", "2"); ' . says("PASS a\n1 passed, 0 failed"),
+		'b/run.php' => 'exec("git -C " . escapeshellarg(getenv("CITOMNI_TEST_VENDOR") . "/citomni/one") . " commit -q --allow-empty -m Later"); ' . says("PASS b\n1 passed, 0 failed"),
+	]);
+	put($root, 'composer.json', '{"name": "citomni/shop"}');
+	put($root, 'file.txt', '1');
+	$code = commit($root);
+	$run = introductions($root, variables: ['CITOMNI_TEST_VENDOR' => $beside]);
+	$later = \substr(git($beside . '/citomni/one', 'rev-parse', 'HEAD'), 0, 12);
+
+	$one = "citomni/one@{$codes['one']['commit']}: clean, tree {$codes['one']['tree']}";
+	$two = "citomni/two@{$codes['two']['commit']}: clean, tree {$codes['two']['tree']}";
+	$shop = "citomni/shop@{$code['commit']}: clean, tree {$code['tree']}";
+
+	check($later !== $codes['one']['commit'], 'The suite has made no commit');
+	same([0, ['  ' . $shop, '  ' . $one, '  ' . $two]], codeOf($run));
+	same([0, [
+		'  ' . $shop,
+		"    after the last suite: citomni/shop@{$code['commit']}: 1 changed, 0 untracked",
+		'  ' . $one,
+		"    after the last suite: citomni/one@{$later}: clean, tree {$codes['one']['tree']}",
+		'  ' . $two,
+	]], codeOf($run, 'after'));
+	same([0, ['2 passed, 0 failed, 0 skipped']], [$run['exit'], \array_slice($run['lines'], -1)]);
+});
+
+test('A package that is no checkout of its own says so, and does not have the commit of the app around it', function (): void {
+	$suite = says("PASS a\n1 passed, 0 failed");
+	$root = app(['home/run.php' => $suite], ['citomni/copy' => ['a/run.php' => $suite], 'citomni/damaged' => []]);
+	// Git passes over a directory .git without a repository in it.
+	\mkdir($root . '/vendor/citomni/damaged/.git');
+	put($root, 'composer.json', '{"name": "acme/site"}');
+	put($root, '.gitignore', '/vendor/');
+	$app = commit($root);
+
+	$checkout = tempDir();
+	put($checkout, 'composer.json', '{"name": "citomni/linked"}');
+	$linked = commit($checkout);
+	linkTo($checkout, $root . '/vendor/citomni/linked');
+
+	same([0, [
+		"  acme/site@{$app['commit']}: clean, tree {$app['tree']}",
+		'  citomni/copy: no checkout of its own',
+		'  citomni/damaged: no checkout of its own',
+		"  citomni/linked@{$linked['commit']}: clean, tree {$linked['tree']}",
+	]], codeOf(introductions($root)));
+});
+
+test('Without git, and when git fails, the code says so, and the run ends as it does otherwise', function (): void {
+	$root = repository(['a/run.php' => says("PASS a\n1 passed, 0 failed")]);
+	put($root, 'composer.json', '{"name": "acme/shop"}');
+	commit($root);
+	$run = introductions($root, variables: ['PATH' => tempDir()]);
+
+	same([0, ['  acme/shop: git cannot be started']], codeOf($run));
+	same(['== a/run.php', 'PASS a', '1 passed, 0 failed'], \array_slice($run['lines'], 0, 3));
+	same([0, ['1 passed, 0 failed, 0 skipped']], [$run['exit'], \array_slice($run['lines'], -1)]);
+
+	put($root, '.git/config', '[broken');
+	$run = introductions($root);
+	check(\count($run['before']) === 6 && \preg_match('/^  acme\/shop: git failed: .*config/', $run['before'][5]) === 1, 'Not what git says: ' . \json_encode($run['before']));
+	same([0, ['1 passed, 0 failed, 0 skipped']], [$run['exit'], \array_slice($run['lines'], -1)]);
+});
+
+test('A run does not wait for a git that does not answer in time, and the line says so', function (): void {
+	$root = tempDir();
+	put($root, 'file.txt', '1');
+	put($root, '.gitattributes', 'file.txt filter=slow');
+	commit($root);
+	// Git asks the filter whether a file with another time than in the index has changed.
+	git($root, 'config', 'filter.slow.clean', 'sleep 4; cat');
+	\touch($root . '/file.txt', \time() - 60);
+	$start = \hrtime(true);
+	// A run waits for half a minute, which would hold the suite up, so the case calls what asks git.
+	$answers = (new \ReflectionMethod(Checkout::class, 'git'))->invoke(null, [$root => ['status']], 0.5);
+
+	check($answers === [$root => [false, 'git does not answer']], 'Another answer: ' . \json_encode($answers));
+	check(\hrtime(true) - $start < 3_500_000_000, 'It took as long as git');
+});
+
+test('A process that has not ended by its deadline is killed', function (): void {
+	$process = \proc_open([\PHP_BINARY, '-n', '-r', 'sleep(10);'], [['null'], ['null'], ['null']], $pipes);
+	$start = \hrtime(true);
+	$exit = (new \ReflectionMethod(Checkout::class, 'await'))->invoke(null, $process, $start / 1e9);
+	// Waits until the process has ended, whatever ended it.
+	\proc_close($process);
+
+	check($exit === null && \hrtime(true) - $start < 5_000_000_000, 'The process went on');
+});
+
+test('A run leaves the index of a repository as it is, and does not start what core.fsmonitor names', function (): void {
+	$root = repository(['a/run.php' => says("PASS a\n1 passed, 0 failed")]);
+	put($root, 'file.txt', '1');
+	$code = commit($root);
+	$marker = tempDir() . '/started';
+	git($root, 'config', 'core.fsmonitor', "echo >'" . $marker . "'; false");
+	// The index has another time for the file, which a status writes into it when it may.
+	\touch($root . '/file.txt', \time() - 60);
+	$index = \hash_file('sha256', $root . '/.git/index');
+
+	same([0, ['  ' . \basename($root) . "@{$code['commit']}: clean, tree {$code['tree']}"]], codeOf(introductions($root)));
+	check(\hash_file('sha256', $root . '/.git/index') === $index, 'The index has been written');
+	check(!\file_exists($marker), 'core.fsmonitor has been run');
+});
+
+test('The variables of a git hook, and what git writes besides its answer, do not change what a run says about its code', function (): void {
+	$root = repository(['a/run.php' => says("PASS a\n1 passed, 0 failed")]);
+	put($root, 'composer.json', '{"name": "acme/shop"}');
+	$code = commit($root);
+	$other = tempDir();
+	put($other, 'other.txt', '1');
+	commit($other);
+
+	foreach ([['GIT_DIR' => $other . '/.git', 'GIT_WORK_TREE' => $other], ['GIT_INDEX_FILE' => $other . '/.git/index'], ['GIT_TRACE' => '1', 'GIT_TRACE2' => '1']] as $variables) {
+		same([0, ["  acme/shop@{$code['commit']}: clean, tree {$code['tree']}"]], codeOf(introductions($root, variables: $variables)));
+	}
+});
+
+
+// -- 6. Which code a run names -----------------------------------
+
+test('A run of a package names the packages of citomni and of its own vendor in CITOMNI_TEST_VENDOR, and neither itself again nor what is no package', function (): void {
+	$beside = tempDir();
+
+	foreach ([
+		'acme/blog'       => '{"name": "acme/blog", "type": "library"}',
+		'acme/shop'       => '{"name": "acme/shop"}',
+		'acme/site'       => '{"name": "acme/site", "type": "project"}',
+		'citomni/kernel'  => '{}',
+		'citomni/renamed' => '{"name": "citomni/other"}',
+		'citomni/@eaDir'  => '{}',
+		'other/package'   => '{"name": "other/package"}',
+	] as $place => $composer) {
+		put($beside, $place . '/composer.json', $composer);
+	}
+
+	put($beside, 'citomni/docs/README.md', '# No package');
+	$root = repository(['a/run.php' => says("PASS a\n1 passed, 0 failed")]);
+	put($root, 'composer.json', '{"name": "acme/shop"}');
+	$run = introductions($root, variables: ['CITOMNI_TEST_VENDOR' => $beside]);
+
+	check($run['before'][3] === 'asked for: every suite of the package', 'Not what was asked for: ' . $run['before'][3]);
+	same([0, ['  acme/shop: no checkout of its own', '  acme/blog: no checkout of its own', '  citomni/kernel: no checkout of its own', '  citomni/other: no checkout of its own']], codeOf($run));
+});
+
+test('A run of an app says what was asked for, and names the packages of that and every other in vendor/ that is a checkout', function (): void {
+	$suite = ['a/run.php' => says("PASS a\n1 passed, 0 failed")];
+	$root = app(['home/run.php' => $suite['a/run.php']], ['acme/blog' => [], 'acme/shop' => $suite, 'citomni/one' => $suite, 'citomni/two' => $suite]);
+	put($root, 'composer.json', '{"name": "acme/site"}');
+	$lines = ['acme/site' => '  acme/site: no checkout of its own', 'acme/shop' => '  acme/shop: no checkout of its own', 'citomni/one' => '  citomni/one: no checkout of its own'];
+
+	foreach (['acme/blog', 'citomni/two'] as $checkout) {
+		$code = commit($root . '/vendor/' . $checkout);
+		$lines[$checkout] = "  {$checkout}@{$code['commit']}: clean, tree {$code['tree']}";
+	}
+
+	foreach ([
+		'every suite of the app and of its packages' => [[], ['acme/site', 'acme/blog', 'citomni/one', 'citomni/two']],
+		'app' => [['app'], ['acme/site', 'acme/blog', 'citomni/two']],
+		'citomni/two acme/shop' => [['citomni/two', 'acme/shop'], ['acme/site', 'acme/blog', 'acme/shop', 'citomni/two']],
+	] as $asked => [$arguments, $names]) {
+		$run = introductions($root, $arguments);
+
+		check($run['before'][3] === 'asked for: ' . $asked, 'Not what was asked for: ' . $run['before'][3]);
+		same([0, \array_map(static fn(string $name): string => $lines[$name], $names)], codeOf($run));
+	}
+
+	// What is not installed fails the run, and is no code that it could be about.
+	same([1, [$lines['acme/site'], $lines['acme/blog'], $lines['citomni/two']]], codeOf(introductions($root, ['app', 'citomni/gone'])));
 });
 
 done();
